@@ -157,7 +157,7 @@ async function jira(method, urlPath, body) {
   if (!r.ok) throw new Error(`Jira ${method} ${urlPath} → ${r.status}: ${txt.slice(0, 200)}`);
   return txt ? JSON.parse(txt) : {};
 }
-const jiraSearch = (jql) => jira("POST", "/rest/api/3/search/jql", { jql, maxResults: 100, fields: ["summary", "labels", "status", "created", "issuelinks"] });
+const jiraSearch = (jql) => jira("POST", "/rest/api/3/search/jql", { jql, maxResults: 100, fields: ["summary", "labels", "status", "created", "updated", "issuelinks"] });
 const addLabels = (key, labels) => jira("PUT", `/rest/api/3/issue/${encodeURIComponent(key)}`, { update: { labels: labels.map((l) => ({ add: l })) } });
 // 한 번의 PUT 으로 추가·제거를 함께 적용(중간 상태가 남지 않게).
 const editLabels = (key, add, remove) => jira("PUT", `/rest/api/3/issue/${encodeURIComponent(key)}`, {
@@ -176,6 +176,7 @@ async function fetchChildren() {
     labels: (i.fields && i.fields.labels) || [],
     status: (i.fields && i.fields.status && i.fields.status.name) || "",
     blockedBy: lib.epicBlockers(i.fields && i.fields.issuelinks, cfg),
+    updated: (i.fields && i.fields.updated) || "",   // 사람 작업 대기(park) 카드를 깨우는 신호
     done: false,
   }));
 }
@@ -443,12 +444,17 @@ async function stepAdopt(task) {
   await addLabels(task.key, [cfg.answeredLabel || "claude-answered"]);
   return { ok: true, note: `제안 답변 ${suggested.count}건 자동 채택` };
 }
+// 카드별 마지막 에이전트 출력 — approve 처럼 직접 에이전트를 돌리지 않은 단계에서도 대기 표시(WAIT_UNTIL·NEEDS_HUMAN)를 읽는다.
+const LAST_OUT = new Map();
+const PARK_HUMAN_MIN = lib.clampParkHumanMin(process.env.EPIC_PARK_HUMAN_RECHECK_MIN);
+const parkOf = (key, out) => lib.parseParkMarker(out != null ? out : LAST_OUT.get(key), Date.now(), { humanRecheckMin: PARK_HUMAN_MIN });
 async function stepBuild(task) {
   const e = await taskEnv(task.key);
   e.REVIEW_LOOP_AFTER = "1";                                        // PR 생성 후 '승인까지 리뷰 루프'로 이어짐
   e.REVIEW_LOOP_MAX = String(lib.clampReviewLoopMax(process.env.REVIEW_LOOP_MAX, cfg));
   const { code, out } = await runScript("run-jira-agent.sh", [task.key, "build"], e);
-  if (code !== 0) return { ok: false, reason: `build 실행 실패 (exit ${code})`, lastError: tailOf(out) };
+  LAST_OUT.set(task.key, out);
+  if (code !== 0) return { ok: false, reason: `build 실행 실패 (exit ${code})`, lastError: tailOf(out), park: parkOf(task.key, out) };
   if (/SKIP: awaiting answers/.test(out)) return { ok: false, reason: "build 가 답변 대기로 스킵됐습니다(카드 질문 확인 필요)" };
   const after = await fetchTask(task.key);
   if (!after.labels.includes(cfg.prOpenLabel || "claude-pr") && !after.done) {
@@ -493,15 +499,16 @@ async function stepApprove(task) {
     await slack(`🔁 [${EPIC_KEY}] ${task.key} — 이어서 진행: 미승인 PR 의 리뷰 반영·재리뷰를 다시 돌립니다 · ${tag}`);
     const re = await taskEnv(task.key);
     re.REVIEW_LOOP_MAX = String(lib.clampReviewLoopMax(process.env.REVIEW_LOOP_MAX, cfg));
-    const { code } = await runScript("run-review-loop.sh", [task.key, pr.owner, String(pr.number)], re);
+    const { code, out } = await runScript("run-review-loop.sh", [task.key, pr.owner, String(pr.number)], re);
+    LAST_OUT.set(task.key, out);
     if (stopRequested()) return { ok: false, stop: true };
-    if (code !== 0) return { ok: false, reason: `${tag} 리뷰 루프 실패 (exit ${code})` };
+    if (code !== 0) return { ok: false, reason: `${tag} 리뷰 루프 실패 (exit ${code})`, park: parkOf(task.key, out) };
   }
   if (targets.length) prs = await cardOpenPRs(task.key);
   if (!prs.length) return { ok: true, note: "열린 PR 없음(이미 병합됨)" };
   const pending = prs.filter((p) => !p.approved);
   if (pending.length) {
-    return { ok: false, reason: `리뷰 승인이 남았습니다: ${pending.map((p) => `${p.owner}#${p.number}`).join(", ")}` };
+    return { ok: false, reason: `리뷰 승인이 남았습니다: ${pending.map((p) => `${p.owner}#${p.number}`).join(", ")}`, park: parkOf(task.key) };
   }
   return { ok: true, note: `PR ${prs.length}건 리뷰 승인 완료` };
 }
@@ -570,7 +577,9 @@ async function ciFixLoop(task, pr, max) {
     const c = await waitCi(pr.owner, pr.number);
     if (c.stop) return { ok: false, stop: true };
     if (c.closed) return { ok: true, note: `${tag} PR 이 ${c.prState} → 건너뜀` };
-    if (c.timeout) return { ok: false, reason: `${tag} CI 가 ${CI_WAIT_MAX_MS / 60000}분 안에 끝나지 않았습니다(아직 진행 중). 확인 후 [이어서 진행] 하세요.` };
+    // CI 가 아직 도는 중이면 실패가 아니다 — 이 카드만 대기로 돌리고 15분 뒤 같은 단계부터 다시 본다.
+    if (c.timeout) return { ok: false, reason: `${tag} CI 가 ${CI_WAIT_MAX_MS / 60000}분 안에 끝나지 않았습니다(아직 진행 중).`,
+      park: { kind: "wait", until: Date.now() + 15 * 60000, reason: "CI 진행 중", wakeOnUpdate: false } };
     last = c;
 
     if (c.state === "fail") {
@@ -912,7 +921,7 @@ async function failureNotice(r, tail) {
       try { r = await STEP_FN[step](task); }
       catch (e) { r = { ok: false, reason: `${step} 오류: ${String((e && e.message) || e)}` }; }
       if (r && r.stop) return { stop: true, step };
-      if (!r || !r.ok) return { ok: false, step, reason: (r && r.reason) || `${step} 실패`, lastError: (r && r.lastError) || "" };
+      if (!r || !r.ok) return { ok: false, step, reason: (r && r.reason) || `${step} 실패`, lastError: (r && r.lastError) || "", park: (r && r.park) || null };
       if (r.note) log(`${task.key} · ${step} ✓ ${r.note}`);
       step = lib.nextEpicStep(step);
       if (step) { try { task = { ...task, ...(await fetchTask(task.key)) }; } catch {} }
@@ -929,6 +938,22 @@ async function failureNotice(r, tail) {
     runTask,
     preferKeys: () => [...resumePoints.keys()],
     takeRetries: takeCardRequests,
+    parkMax: process.env.EPIC_PARK_MAX,
+    onPark: (r, { count }) => {
+      const p = r.park;
+      const at = new Date(p.until).toISOString().replace(/\.\d{3}Z$/, "Z");
+      const what = p.kind === "needs-human" ? `사람 작업 대기 — ${p.reason || r.reason}` : `${p.reason || "시각 대기"} — ${new Date(p.until).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })} 에 다시 시도`;
+      setWorker(r.key, { status: "waiting", step: r.step, reason: what, wakeAt: at });
+      log(`대기: ${r.key} · ${r.step} — ${what} (${count}회째)`);
+      history(r.key, "parked");
+      notify(`⏳ [${EPIC_KEY}] ${r.key} · ${r.step} — ${what}. 이 카드만 대기로 돌리고 다른 카드는 계속 진행합니다${p.kind === "needs-human" ? " (카드에 코멘트가 달리면 바로 다시 시도)" : ""}.`);
+    },
+    onWake: (t, { why, step }) => {
+      const label = why === "card-updated" ? "카드에 새 활동" : why === "request" ? "다시 시도 요청" : "대기 시각 도래";
+      log(`대기 해제: ${t.key} · ${step} (${label})`);
+      notify(`🔁 [${EPIC_KEY}] ${t.key} · ${step} — ${label}, 다시 시도합니다`);
+      setWorker(t.key, { step, stepStartedAt: nowIso(), status: "running", reason: "", wakeAt: null, ...AWAIT_RESET });
+    },
     // ci·approve 에서 다시 시도하면 [이어서 진행]과 같이 미승인 PR 에 리뷰 루프를 한 번 다시 태운다.
     retryStep: (t, step) => { if (lib.reviewOnResume(step)) REVIEW_ON_RESUME.add(t.key); return step; },
     onRetry: (req, res) => {

@@ -1593,7 +1593,7 @@ function EpicRunsOverview({ onOpen, jiraUrlFor }) {
                         {r.workers.map((w) => (
                           <tr key={w.key} className="border-t border-slate-800 hover:bg-slate-800/40 cursor-pointer" onClick={() => onOpen(r.project, r.epic, w.key)}
                             title={`${w.reason ? `중단 사유: ${w.reason}\n` : ""}클릭하면 연속 개발 패널에서 이 카드의 PR·로그를 엽니다.`}>
-                            <td className="py-1.5 w-8">{w.status === "failed" ? "⏸" : w.status === "stopped" ? "⏹" : "▶"}</td>
+                            <td className="py-1.5 w-8">{w.status === "failed" ? "⏸" : w.status === "stopped" ? "⏹" : w.status === "waiting" ? "⏳" : "▶"}</td>
                             <td className="w-28 font-mono text-indigo-400 truncate">{w.key}</td>
                             <td className="pr-3 truncate" title={w.summary}>{w.summary}</td>
                             <td className="w-56 text-right whitespace-nowrap">
@@ -2248,14 +2248,16 @@ function EpicPanel({ projects, flash, jump }) {
                     const on = cur && cur.key === w.key;
                     const tone = w.status === "failed" ? "bg-amber-500/15 text-amber-200 border-amber-500/50"
                       : w.status === "stopped" ? "bg-slate-500/15 text-slate-300 border-slate-500/50"
+                      : w.status === "waiting" ? "bg-sky-500/15 text-sky-200 border-sky-500/40"
                       : "bg-indigo-500/15 text-indigo-200 border-indigo-500/40";
                     return (
                       <button key={w.key} type="button" onClick={() => setFocusKey(on ? "" : w.key)}
-                        title={`${w.summary || ""}${w.reason ? `\n중단 사유: ${w.reason}` : ""}\n클릭하면 아래 PR·로그를 이 카드로 바꿉니다.`}
+                        title={`${w.summary || ""}${w.reason ? `\n${w.status === "waiting" ? "대기 사유" : "중단 사유"}: ${w.reason}` : ""}\n클릭하면 아래 PR·로그를 이 카드로 바꿉니다.`}
                         className={`text-xs px-2 py-1 rounded-lg border ${tone} ${on ? "ring-1 ring-white/50" : ""}`}>
-                        {w.status === "failed" ? "⏸ " : w.status === "stopped" ? "⏹ " : "▶ "}<b className="font-mono">{w.key}</b>
+                        {w.status === "failed" ? "⏸ " : w.status === "stopped" ? "⏹ " : w.status === "waiting" ? "⏳ " : "▶ "}<b className="font-mono">{w.key}</b>
                         {" · "}{EPIC_STEP_LABEL[w.step] || w.step}
                         {w.status === "running" && w.stepStartedAt ? ` · ${sinceText(w.stepStartedAt)}째` : ""}
+                        {w.status === "waiting" ? (w.wakeAt ? ` · ${untilText(w.wakeAt)} 뒤 다시 시도` : " · 대기") : ""}
                         {w.step === "await-merge" && w.autoMerge && w.autoMergeAt && w.autoMergeState !== "not-approved" ? ` · 자동 병합 ${untilText(w.autoMergeAt)} 후` : ""}
                         {(w.conflictPRs || []).length ? " · ⚠️ 충돌" : ""}
                       </button>

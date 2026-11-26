@@ -588,6 +588,44 @@ function epicBlockedReason(tasks, cfg) {
   if (!stuck.length || nextEpicTask(tasks, cfg)) return "";
   return "선행 대기: " + stuck.map((t) => `${t.key} ← ${pendingBlockers(t).map((b) => `${b.key}(${b.status})`).join(", ")}`).join(" · ");
 }
+// ----- 대기 후 자동 재처리(park) -----
+// 실패가 아니라 '때가 되면 풀리는' 멈춤은 그 카드만 대기로 돌리고 에픽은 계속 간다.
+//   WAIT_UNTIL: <ISO 8601 시각> — <이유>   정해진 시각(9시 뒤·도는 중인 CI 등)이 지나야 할 수 있음
+//   NEEDS_HUMAN: <누가 무엇을>             사람만 할 수 있는 일 — 카드에 새 활동이 생기거나 주기적으로 다시 본다
+// 2026-11-25~26 AML-298(9시 대기·CI 진행 중)·EKYB-1199(실측) 처럼 같은 실패를 반복하다 에픽 전체가 멈추던 일 대응.
+const PARK_WAIT_MIN_MS = 5 * 60000;
+const PARK_WAIT_MAX_MS = 24 * 3600000;
+const PARK_WAIT_DEFAULT_MS = 30 * 60000;    // 시각을 못 읽으면
+const PARK_HUMAN_RECHECK_MIN_DEFAULT = 360; // 사람 작업 대기 카드를 다시 보는 주기(분)
+const PARK_MAX_DEFAULT = 8;                 // 같은 카드를 대기에서 다시 띄우는 최대 횟수 — 넘으면 실패로(무한 재시도 방지)
+const PARK_LINE_RE = /^[\s*`>-]*(WAIT_UNTIL|NEEDS_HUMAN)\s*:\s*(.+?)[\s*`]*$/;
+function clampParkHumanMin(v) {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.max(n, 30), 1440) : PARK_HUMAN_RECHECK_MIN_DEFAULT;
+}
+function clampParkMax(v) {
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 50) : PARK_MAX_DEFAULT;
+}
+// 에이전트 출력의 마지막 대기 표시 → { kind: "wait"|"needs-human", until(ms), reason, wakeOnUpdate } | null
+function parseParkMarker(text, nowMs, opts) {
+  const o = opts || {};
+  const now = nowMs == null ? Date.now() : nowMs;
+  let last = null;
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const m = raw.match(PARK_LINE_RE);
+    if (m) last = { tag: m[1], body: m[2].trim() };
+  }
+  if (!last) return null;
+  if (last.tag === "NEEDS_HUMAN") {
+    return { kind: "needs-human", until: now + clampParkHumanMin(o.humanRecheckMin) * 60000, reason: clip(mdStrip(last.body), 300), wakeOnUpdate: true };
+  }
+  const m = last.body.match(/^(\S+)\s*(?:[—–-]+\s*)?(.*)$/);
+  const at = Date.parse(m ? m[1] : "");
+  const want = Number.isFinite(at) ? at : now + PARK_WAIT_DEFAULT_MS;
+  const until = Math.min(Math.max(want, now + PARK_WAIT_MIN_MS), now + PARK_WAIT_MAX_MS);
+  return { kind: "wait", until, reason: clip(mdStrip((m && m[2]) || last.body), 300), wakeOnUpdate: false };
+}
 // 에픽 슬롯 스케줄러 — 선행이 없는 카드를 capacity() 장까지 함께 돌린다. 부수효과는 전부 훅으로 받는다
 // (러너는 Jira·gh·Slack 을 붙이고, 테스트는 가짜 카드로 순서·동시성·중단 규칙을 검증한다).
 //   h.fetchChildren()        미완료 하위 태스크(순위순). 실패하면 throw
@@ -599,6 +637,9 @@ function epicBlockedReason(tasks, cfg) {
 //   h.onTasks(children, activeKeys, total)   목록·진행 상태 갱신
 //   h.takeRetries()          멈춘 카드 다시 시도 요청 [{ key, skip }] (Slack·대시보드 → 러너, 읽으면 비움)
 //   h.retryStep(task, step)  다시 시도 시작 단계 보정(재리뷰 표시 등). h.onRetry(req, { ok, step, why })
+//   runTask 가 { ok:false, park:{ kind, until, wakeOnUpdate } } 를 돌려주면 실패가 아니라 대기: 그 카드만 빼 두고
+//   다른 카드는 계속 띄운다. until 이 지나거나(wakeOnUpdate 면) 카드 updated 가 대기 뒤로 바뀌면 같은 단계부터 다시 띄운다.
+//   h.onPark(r, { count }) / h.onWake(task, { why, step }). h.parkMax 회를 넘게 대기하면 그때는 실패로 둔다. h.now() 는 테스트용 시계
 // 규칙: 실패가 하나라도 나오면 새 카드는 안 띄우고, 돌던 카드가 다 끝나면 paused. 병합 대기도 슬롯을 차지한다
 // (runTask 가 병합까지 끝나야 돌아오므로). 다른 카드가 도는 동안 멈춘 카드는 takeRetries 로 그 카드만 다시
 // 띄울 수 있다 — 실패 목록에서 빠지므로 남은 실패가 없으면 새 카드도 다시 시작한다.
@@ -607,15 +648,34 @@ async function runEpicSlots(h) {
   const active = new Map();
   const seen = new Map();   // key → 마지막으로 띄운 task(다시 시도할 때 같은 카드 정보로)
   const failures = [];
+  const parked = new Map(); // key → { r, since, until, wakeOnUpdate }
+  const parkCount = new Map();
+  const now = () => (h.now ? h.now() : Date.now());
+  const parkMax = clampParkMax(h.parkMax);
   let doneCount = 0, stopping = false, wake = null;
   const pollMs = h.pollMs == null ? 60000 : h.pollMs;
   const settle = (r) => {
     active.delete(r.key);
     if (r.stop) stopping = true;
-    else if (!r.ok) failures.push(r);
+    else if (!r.ok && r.park && (parkCount.get(r.key) || 0) < parkMax) {
+      const count = (parkCount.get(r.key) || 0) + 1;
+      parkCount.set(r.key, count);
+      parked.set(r.key, { r, since: now(), until: r.park.until, wakeOnUpdate: !!r.park.wakeOnUpdate });
+      if (h.onPark) h.onPark(r, { count, active: [...active.keys()] });
+      if (wake) { const w = wake; wake = null; w(); }
+      return;
+    } else if (!r.ok) failures.push(r.park ? { ...r, reason: `${r.reason} (대기 후 재시도 ${parkMax}회를 넘김)`, park: undefined } : r);
     else doneCount += 1;
     if (h.onEnd) h.onEnd(r, { active: [...active.keys()], doneCount });
     if (wake) { const w = wake; wake = null; w(); }
+  };
+  const unpark = (key, why) => {
+    const p = parked.get(key);
+    parked.delete(key);
+    const t = seen.get(key) || { key };
+    const s = h.retryStep ? h.retryStep(t, p.r.step) : p.r.step;
+    if (h.onWake) h.onWake(t, { why, step: s });
+    launch(t, s);
   };
   const launch = (t, step) => {
     const key = t.key;
@@ -628,8 +688,12 @@ async function runEpicSlots(h) {
   };
   for (;;) {
     if (h.stopRequested && h.stopRequested()) stopping = true;
-    if (!stopping && failures.length && h.takeRetries) {
+    if (!stopping) {
+      for (const [key, p] of [...parked]) if (now() >= p.until) unpark(key, "time");
+    }
+    if (!stopping && (failures.length || parked.size) && h.takeRetries) {
       for (const req of h.takeRetries() || []) {
+        if (parked.has(req.key) && !req.skip) { unpark(req.key, "request"); if (h.onRetry) h.onRetry(req, { ok: true, step: (seen.get(req.key) || {}).step }); continue; }
         const i = failures.findIndex((f) => f.key === req.key);
         if (i < 0) { if (h.onRetry) h.onRetry(req, { ok: false, why: "not-failed" }); continue; }
         const step = epicRetryStep(failures[i].step, req.skip);
@@ -650,23 +714,35 @@ async function runEpicSlots(h) {
         if (h.onFetchError) h.onFetchError(e, [...active.keys()]);
       }
       if (children) {
+        // 사람 작업 대기 카드: 카드에 대기 뒤 새 활동이 있으면 다시 띄운다. 목록에서 빠졌으면(사람이 완료) 대기를 푼다.
+        for (const [key, p] of [...parked]) {
+          const c = children.find((x) => x.key === key);
+          if (!c) { parked.delete(key); doneCount += 1; if (h.onEnd) h.onEnd({ ok: true, key, note: "대기 중 완료됨" }, { active: [...active.keys()], doneCount }); continue; }
+          const up = Date.parse(c.updated || "");
+          if (p.wakeOnUpdate && Number.isFinite(up) && up > p.since && active.size < cap) unpark(key, "card-updated");
+        }
         const total = doneCount + children.length;
-        const picks = pickEpicTasks(children, h.cfg, cap - active.size, [...active.keys()], h.preferKeys ? h.preferKeys() : []);
+        const picks = pickEpicTasks(children, h.cfg, Math.max(0, cap - active.size), [...active.keys(), ...parked.keys()], h.preferKeys ? h.preferKeys() : []);
         for (const t of picks) {
           const step = h.startStep ? h.startStep(t) : t.step;
           if (h.onStart) h.onStart(t, step, { active: [...active.keys()], total, cap });
           launch(t, step);
         }
         if (h.onTasks) h.onTasks(children, [...active.keys()], total);
-        if (!active.size) {
+        if (!active.size && !parked.size) {
           const blocked = epicBlockedReason(children, h.cfg);
           return blocked ? { outcome: "blocked", doneCount, failures, blocked } : { outcome: "done", doneCount, failures };
         }
       }
     }
     if (!active.size) {
-      if (stopping) return { outcome: "stopped", doneCount, failures };
-      if (failures.length) return { outcome: "paused", doneCount, failures };
+      if (stopping) return { outcome: "stopped", doneCount, failures, parked: [...parked.keys()] };
+      if (failures.length) return { outcome: "paused", doneCount, failures, parked: [...parked.keys()] };
+      if (parked.size) {   // 대기 카드만 남음 — 가장 이른 시각까지(또는 폴링 주기마다 카드 활동 확인) 잔다
+        const soonest = Math.min(...[...parked.values()].map((p) => p.until)) - now();
+        const ms = Math.max(1, Math.min(soonest, pollMs > 0 ? pollMs : 20));
+        await new Promise((r) => { wake = r; setTimeout(() => { if (wake === r) { wake = null; r(); } }, ms); });
+      }
       continue;
     }
     await new Promise((r) => { wake = r; if (pollMs > 0) setTimeout(() => { if (wake === r) { wake = null; r(); } }, pollMs); });
@@ -1371,6 +1447,7 @@ module.exports = {
   EPIC_AUTO_MERGE_MIN_DEFAULT, EPIC_AUTO_MERGE_MIN_LIMIT, clampAutoMergeMin, shouldAutoMerge, mergeReadyState, isMergeReady, awaitMergeEntryNotice, ciFixTargets,
   EPIC_CONFLICT_MIN_DEFAULT, EPIC_CONFLICT_MIN_LIMIT, clampConflictMin, isConflicting, conflictingPRs, shouldAutoResolveConflict,
   REVIEW_SUPERSEDED_CI, REVIEW_SUPERSEDED_CONFLICT, REVIEW_SUPERSEDED_STALE, supersededBody,
+  parseParkMarker, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
   approvalOf, approvalNeedsCommitTime, isTransientGhError,
   EPIC_RETRY_MAX_DEFAULT, EPIC_RETRY_MAX_LIMIT, EPIC_RETRY_BACKOFF_MIN, clampRetryMax,
   parseUsageLimitReset, classifyPause, planRetry,

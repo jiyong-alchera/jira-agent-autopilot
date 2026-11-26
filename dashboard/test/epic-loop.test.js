@@ -1033,3 +1033,109 @@ test("decisionComment: 자동 결정은 표시·대기 시간·권장 이유를 
   assert.match(auto, /권장 이유: 되돌리기 쉽다/);
   assert.match(lib.decisionComment(d, d.options[0]), /^\[결정 \(a\)\] A/);
 });
+
+// ----- 대기 후 자동 재처리(park) — 9시 대기·CI 진행 중·사람 작업 때문에 에픽 전체가 멈추지 않게 -----
+test("parseParkMarker: WAIT_UNTIL 시각·NEEDS_HUMAN 을 읽고, 시각은 5분~24시간으로 자른다", () => {
+  const now = Date.parse("2026-11-26T20:00:00Z");
+  const w = lib.parseParkMarker("…\nWAIT_UNTIL: 2026-11-27T09:05:00+09:00 — 날짜 경계 뒤 재실행\nREWORK_FAILED: x", now);
+  assert.equal(w.kind, "wait");
+  assert.equal(w.until, Date.parse("2026-11-27T00:05:00Z"));
+  assert.equal(w.reason, "날짜 경계 뒤 재실행");
+  assert.equal(lib.parseParkMarker("WAIT_UNTIL: 2026-11-26T20:01:00Z — 곧", now).until, now + 5 * 60000);
+  assert.equal(lib.parseParkMarker("WAIT_UNTIL: 2026-12-30T00:00:00Z — 먼 미래", now).until, now + 24 * 3600000);
+  assert.equal(lib.parseParkMarker("WAIT_UNTIL: 모름 — CI 끝나면", now).until, now + 30 * 60000);
+  const h = lib.parseParkMarker("**NEEDS_HUMAN: 담당자가 QA 키로 collect 실측 후 결과를 카드에 첨부**", now, { humanRecheckMin: 120 });
+  assert.equal(h.kind, "needs-human");
+  assert.equal(h.wakeOnUpdate, true);
+  assert.equal(h.until, now + 120 * 60000);
+  assert.equal(lib.parseParkMarker("FAILED: 그냥 실패", now), null);
+  // 마지막 표시가 이긴다
+  assert.equal(lib.parseParkMarker("NEEDS_HUMAN: a\nWAIT_UNTIL: 2026-11-26T21:00:00Z — b", now).kind, "wait");
+});
+
+// park 시나리오용 가짜 에픽 — 시계는 수동으로 움직인다
+function parkEpic(cards, opts) {
+  const o = opts || {};
+  const done = new Set();
+  const started = [];
+  const events = [];
+  const clock = { t: 1000 };
+  const updated = {};
+  const runs = {};
+  const h = {
+    cfg: CFG, pollMs: 0, now: () => clock.t, parkMax: o.parkMax,
+    capacity: () => o.cap || 1,
+    stopRequested: () => false,
+    fetchChildren: async () => cards.filter((c) => !done.has(c.key)).map((c) => ({ key: c.key, labels: [], blockedBy: [], updated: updated[c.key] })),
+    runTask: async (t, step) => {
+      started.push(`${t.key}@${step}`);
+      runs[t.key] = (runs[t.key] || 0) + 1;
+      await new Promise((r) => setTimeout(r, 2));
+      const c = cards.find((x) => x.key === t.key);
+      const park = c.park && c.park(runs[t.key], clock);
+      if (park) return { ok: false, step: step || "build", reason: "build 실행 실패 (exit 1)", park };
+      done.add(t.key);
+      return { ok: true };
+    },
+    onPark: (r, x) => { events.push(`park ${r.key} #${x.count}`); if (o.onPark) o.onPark(r, clock, updated); },
+    onWake: (t, x) => events.push(`wake ${t.key} ${x.why}`),
+  };
+  return { h, started, events, clock, updated, done };
+}
+
+test("runEpicSlots: 대기 카드는 빼 두고 다른 카드를 계속 처리한 뒤, 시각이 되면 같은 단계부터 다시 띄운다", async () => {
+  const f = parkEpic([
+    { key: "W-1", park: (n, clock) => (n === 1 ? { kind: "wait", until: clock.t + 50, wakeOnUpdate: false } : null) },
+    { key: "W-2" }, { key: "W-3" },
+  ], { onPark: (r, clock) => { setTimeout(() => { clock.t += 100; }, 15); } });
+  const r = await lib.runEpicSlots(f.h);
+  assert.equal(r.outcome, "done");
+  assert.equal(r.doneCount, 3);
+  assert.deepEqual(f.started.slice(0, 3).map((s) => s.split("@")[0]), ["W-1", "W-2", "W-3"]);
+  assert.ok(f.events.includes("park W-1 #1"));
+  assert.ok(f.events.includes("wake W-1 time"));
+  assert.equal(f.started.filter((s) => s.startsWith("W-1")).length, 2);
+});
+
+test("runEpicSlots: 사람 작업 대기 카드는 카드에 새 활동이 생기면 다시 띄운다", async () => {
+  const f = parkEpic([
+    { key: "H-1", park: (n, clock) => (n === 1 ? { kind: "needs-human", until: clock.t + 1e9, wakeOnUpdate: true } : null) },
+  ], { onPark: (r, clock, updated) => { setTimeout(() => { updated["H-1"] = new Date(clock.t + 10).toISOString(); clock.t += 20; }, 10); } });
+  // since 는 clock.t(1000) 기준이므로 updated 를 그 뒤 시각으로 만든다
+  f.clock.t = Date.parse("2026-11-26T00:00:00Z");
+  const r = await lib.runEpicSlots(f.h);
+  assert.equal(r.outcome, "done");
+  assert.ok(f.events.includes("wake H-1 card-updated"));
+});
+
+test("runEpicSlots: 대기 중 사람이 카드를 끝내 목록에서 빠지면 대기를 풀고 완료로 센다", async () => {
+  const f = parkEpic([
+    { key: "D-1", park: (n, clock) => ({ kind: "needs-human", until: clock.t + 1e9, wakeOnUpdate: true }) },
+  ], { onPark: () => {} });
+  f.h.onPark = (r) => { f.events.push(`park ${r.key}`); setTimeout(() => f.done.add("D-1"), 5); };
+  const r = await lib.runEpicSlots(f.h);
+  assert.equal(r.outcome, "done");
+  assert.equal(r.doneCount, 1);
+});
+
+test("runEpicSlots: 대기 재시도가 parkMax 를 넘으면 그때는 실패로 멈춘다", async () => {
+  const f = parkEpic([
+    { key: "M-1", park: (n, clock) => ({ kind: "wait", until: clock.t, wakeOnUpdate: false }) },
+  ], { parkMax: 2 });
+  const r = await lib.runEpicSlots(f.h);
+  assert.equal(r.outcome, "paused");
+  assert.equal(r.failures.length, 1);
+  assert.match(r.failures[0].reason, /대기 후 재시도 2회를 넘김/);
+  assert.equal(f.started.length, 3);
+});
+
+test("runEpicSlots: 대기 카드도 다시 시도 요청(Slack·대시보드)으로 바로 띄울 수 있다", async () => {
+  const reqs = [];
+  const f = parkEpic([
+    { key: "R-1", park: (n, clock) => (n === 1 ? { kind: "needs-human", until: clock.t + 1e9, wakeOnUpdate: true } : null) },
+  ], { onPark: () => { setTimeout(() => reqs.push({ key: "R-1" }), 5); } });
+  f.h.takeRetries = () => reqs.splice(0);
+  const r = await lib.runEpicSlots(f.h);
+  assert.equal(r.outcome, "done");
+  assert.ok(f.events.includes("wake R-1 request"));
+});

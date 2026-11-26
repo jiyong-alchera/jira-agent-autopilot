@@ -52,6 +52,11 @@ TARGET_BRANCH_LABEL="${TARGET_BRANCH_LABEL:-claude-branched}"   # plan 이 타�
 TARGET_BRANCH_MARK="🌿 타겟 브랜치:"           # Jira 코멘트에 타겟 브랜치명을 남기는 마커(build 가 이걸로 브랜치 인식)
 NO_REWORK_MARK="NO_REWORK_NEEDED"               # rework 무변경(반영할 새 피드백 없음) 마커 — run-review-loop.sh 와 동일해야 함
 REWORK_FAILED_MARK="REWORK_FAILED"              # rework 실패(권한 거부 등) 마커 — run-review-loop.sh 와 동일해야 함
+# 대기 후 자동 재처리 표시(lib.parseParkMarker 와 같은 형식). 시각·사람 작업 때문에 멈출 때 에픽 러너가 그 카드만 대기로 돌린다.
+PARK_INSTR="[멈출 때 — 자동 재처리 표시] 이번 실행에서 끝내지 못하고 멈추는데 그 이유가 아래 둘 중 하나면, 마지막 실패 줄 '바로 앞'에 해당 표시를 한 줄 출력하세요. 자동화가 이 카드만 대기로 돌리고 다른 카드를 계속 진행한 뒤, 때가 되면 이 카드를 같은 단계부터 자동으로 다시 돌립니다.
+ - 정해진 시각이 지나야 할 수 있음(예: '한국 시각 9시 뒤', 도는 중인 CI·배포가 끝나야 결과를 적을 수 있음): 'WAIT_UNTIL: <ISO 8601 시각, 예 2026-11-27T09:05:00+09:00> — <이유 한 줄>'. CI 처럼 끝나는 시각을 모르면 예상 시각을 넉넉히 적으세요(5분~24시간 안).
+ - 사람만 할 수 있는 일이 남음(실제 키로 하는 실측, 서버·인프라 접근, 자료·계정 제공 등 이 환경에서 할 수 없는 일): 'NEEDS_HUMAN: <누가 무엇을 해야 하는지 한 줄>'. 같은 내용을 Jira 카드 코멘트로도 남기세요 — 담당자가 그 일을 하고 카드에 코멘트를 남기면 자동으로 다시 돕니다.
+ - 담당자의 '선택'만 있으면 진행할 수 있으면 이 표시 대신 DECISION 형식을 쓰세요."
 ALREADY_DONE_MARK="ALREADY_IMPLEMENTED"         # build 무변경(요구 변경이 이미 base 에 있음) 마커 — lib.ALREADY_DONE_MARK 와 동일해야 함
 # CI_FIX 모드가 '무엇을 했는지' 알리는 마커 — run-ci-loop.sh 가 이걸로 재리뷰 필요 여부를 정한다.
 CI_RERUN_MARK="CI_RERUN_ONLY"                   # 코드 변경 없이 재실행만(인프라 장애·플레이크) → 재리뷰 불필요
@@ -390,6 +395,7 @@ ${FEEDBACK_INSTR}
    DECISION_OPTION b: <선택지 한 줄>
    DECISION_DEFAULT: <권장 선택지 id> — <이유 한 줄>
    DECISION_DEFAULT 는 담당자가 정해진 시간 안에 고르지 않으면 자동으로 적용되는 권장안입니다. 서비스 안정성을 최우선 기준으로 고르세요 — 운영 중단·데이터 손상·회귀 위험이 가장 작고, 되돌리기 쉽고, 한 번에 검증할 수 있는 범위인 쪽입니다. 사람만 할 수 있는 일(카드 만들기·범위 결정 등)이 필요한 선택지라도 그 일을 선택지 설명에 적어 두면 됩니다.
+${PARK_INSTR}
 완료 후 갱신한 PR URL 들을 출력하세요."
 elif [[ -n "${CI_FIX:-}" ]]; then
   echo ">> [${ISSUE_KEY}] [CI-FIX] CI 실패 원인 파악 + 수정${REWORK_ONLY_OWNER:+ · 대상 PR ${REWORK_ONLY_OWNER}#${REWORK_ONLY_NUM:-}}"
@@ -476,6 +482,7 @@ ${REPO_LIST_TEXT}
 
 [브랜치 위생 — 매우 중요] 작업 브랜치에 '절대 merge 커밋을 만들지 마세요'. base(${BASE_BRANCH})의 최신 변경을 반영하거나 base 와의 충돌을 해소할 때 'git merge origin/${BASE_BRANCH}'(= base 를 브랜치로 merge) 를 '절대 쓰지 마세요' — merge 커밋이 생기면 GitHub 의 'Rebase and merge' 가 막혀('This branch cannot be rebased due to conflicts') PR 병합이 어려워집니다. 대신 반드시 'git fetch origin && git rebase origin/${BASE_BRANCH}' 로 rebase 해서 브랜치를 base 위에 선형으로 유지하세요. rebase 중 충돌은 양쪽 의도를 보존해 해소('git add' → 'git rebase --continue')하고, '이미 원격에 push 된 브랜치를 rebase 했다면' 'git push --force-with-lease' 로 갱신하세요(아직 push 전이면 일반 push). base 브랜치 자체에는 절대 push 하지 마세요.
 PR 을 하나도 생성하지 못했다면 절대 완료로 간주하지 말고, 사유를 출력하고 비정상 종료하세요(다음 주기에 재시도됩니다).
+${PARK_INSTR}
 [예외 — 이미 반영됨] 카드가 요구한 변경이 '이미' base(${BASE_BRANCH}) 에 들어가 있어 어느 repo 에도 바꿀 코드가 전혀 없을 때만: 반영한 커밋 SHA 를 찾고, 카드의 확인 기준을 그 코드와 관련 테스트로 직접 확인하세요. 확인되면 커밋·PR 을 만들지 말고 마지막 줄에 정확히 '${ALREADY_DONE_MARK}: <repo>@<커밋 SHA> · <확인한 테스트·결과>' 한 줄을 출력한 뒤 정상 종료하세요(카드 완료 전환은 자동화가 합니다). 일부라도 남은 작업이 있거나 확인이 불확실하면 이 마커를 쓰지 말고 구현하세요.
 
 1. Jira 이슈 ${ISSUE_KEY} 의 설명과 '모든 코멘트'(특히 담당자 ${ASSIGNEE_NAME} 의 답변), 그리고 라벨을 읽으세요.
