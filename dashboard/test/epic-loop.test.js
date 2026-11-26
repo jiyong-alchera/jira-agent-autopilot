@@ -1171,3 +1171,15 @@ test("ciWithBaseline: 실패한 검사가 전부 원래부터 깨진 것일 때�
   assert.deepEqual(lib.ciWithBaseline("pass", [], ["x"]), { state: "pass", preexisting: [] });
   assert.deepEqual(lib.ciWithBaseline("fail", [], ["x"]), { state: "fail", preexisting: [] });
 });
+
+test("parkFromOutput: 선택지 없이 '담당자 결정 필요' 로만 끝나면 사람 작업 대기, 선택지가 있으면 결정 알림으로", () => {
+  const now = Date.parse("2026-11-26T20:00:00Z");
+  const p = lib.parkFromOutput("…\nREWORK_FAILED: 틀 전환을 이 PR에서 할지 나눌지 담당자 결정이 필요함", now);
+  assert.equal(p.kind, "needs-human");
+  assert.equal(p.wakeOnUpdate, true);
+  const withOpts = "DECISION: 나눌까요?\nDECISION_OPTION a: 나눈다\nDECISION_OPTION b: 이 PR 에서\nREWORK_FAILED: 담당자 결정이 필요함";
+  assert.equal(lib.parkFromOutput(withOpts, now), null);
+  assert.equal(lib.parkFromOutput("FAILED: 테스트가 깨짐", now), null);
+  // 대기 표시가 있으면 그것이 우선
+  assert.equal(lib.parkFromOutput("WAIT_UNTIL: 2026-11-26T21:00:00Z — CI\nREWORK_FAILED: 담당자 결정 필요", now).kind, "wait");
+});

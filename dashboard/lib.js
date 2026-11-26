@@ -626,6 +626,19 @@ function parseParkMarker(text, nowMs, opts) {
   const until = Math.min(Math.max(want, now + PARK_WAIT_MIN_MS), now + PARK_WAIT_MAX_MS);
   return { kind: "wait", until, reason: clip(mdStrip((m && m[2]) || last.body), 300), wakeOnUpdate: false };
 }
+// 대기 표시가 없어도, 선택지(DECISION) 없이 '담당자 결정 필요' 로만 끝난 실패는 사람 작업 대기로 본다 —
+// 그대로 실패로 두면 자동 결정이 작동하지 못한 채 에픽 전체가 멈춘다. 선택지가 있으면 종전대로 결정 알림으로 간다.
+const FAIL_LINE_RE = /^[\s*`>-]*(REWORK_FAILED|FAILED|PR_NOT_CREATED)\s*:\s*(.+?)[\s*`]*$/;
+function parkFromOutput(text, nowMs, opts) {
+  const marked = parseParkMarker(text, nowMs, opts);
+  if (marked) return marked;
+  if (parseDecision(text)) return null;
+  let last = "";
+  for (const raw of String(text || "").split(/\r?\n/)) { const m = raw.match(FAIL_LINE_RE); if (m) last = m[2]; }
+  if (!last || !/(담당자|사람)[^.\n]{0,20}(결정|확인|판단)|결정(이)?\s*필요/.test(last)) return null;
+  const now = nowMs == null ? Date.now() : nowMs;
+  return { kind: "needs-human", until: now + clampParkHumanMin((opts || {}).humanRecheckMin) * 60000, reason: clip(mdStrip(last), 300), wakeOnUpdate: true };
+}
 // 에픽 슬롯 스케줄러 — 선행이 없는 카드를 capacity() 장까지 함께 돌린다. 부수효과는 전부 훅으로 받는다
 // (러너는 Jira·gh·Slack 을 붙이고, 테스트는 가짜 카드로 순서·동시성·중단 규칙을 검증한다).
 //   h.fetchChildren()        미완료 하위 태스크(순위순). 실패하면 throw
@@ -1487,7 +1500,7 @@ module.exports = {
   EPIC_AUTO_MERGE_MIN_DEFAULT, EPIC_AUTO_MERGE_MIN_LIMIT, clampAutoMergeMin, shouldAutoMerge, mergeReadyState, isMergeReady, awaitMergeEntryNotice, ciFixTargets,
   EPIC_CONFLICT_MIN_DEFAULT, EPIC_CONFLICT_MIN_LIMIT, clampConflictMin, isConflicting, conflictingPRs, shouldAutoResolveConflict,
   REVIEW_SUPERSEDED_CI, REVIEW_SUPERSEDED_CONFLICT, REVIEW_SUPERSEDED_STALE, supersededBody,
-  parseParkMarker, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
+  parseParkMarker, parkFromOutput, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
   runIdOfCheckUrl, preexistingFailures, ciWithBaseline,
   approvalOf, approvalNeedsCommitTime, isTransientGhError,
   EPIC_RETRY_MAX_DEFAULT, EPIC_RETRY_MAX_LIMIT, EPIC_RETRY_BACKOFF_MIN, clampRetryMax,

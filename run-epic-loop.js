@@ -496,7 +496,7 @@ async function stepAdopt(task) {
 // 카드별 마지막 에이전트 출력 — approve 처럼 직접 에이전트를 돌리지 않은 단계에서도 대기 표시(WAIT_UNTIL·NEEDS_HUMAN)를 읽는다.
 const LAST_OUT = new Map();
 const PARK_HUMAN_MIN = lib.clampParkHumanMin(process.env.EPIC_PARK_HUMAN_RECHECK_MIN);
-const parkOf = (key, out) => lib.parseParkMarker(out != null ? out : LAST_OUT.get(key), Date.now(), { humanRecheckMin: PARK_HUMAN_MIN });
+const parkOf = (key, out) => lib.parkFromOutput(out != null ? out : LAST_OUT.get(key), Date.now(), { humanRecheckMin: PARK_HUMAN_MIN });
 async function stepBuild(task) {
   const e = await taskEnv(task.key);
   e.REVIEW_LOOP_AFTER = "1";                                        // PR 생성 후 '승인까지 리뷰 루프'로 이어짐
