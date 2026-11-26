@@ -1139,3 +1139,35 @@ test("runEpicSlots: 대기 카드도 다시 시도 요청(Slack·대시보드)�
   assert.equal(r.outcome, "done");
   assert.ok(f.events.includes("wake R-1 request"));
 });
+
+// ----- 원래부터 깨진 CI 판정(baseline) -----
+test("runIdOfCheckUrl: 체크 URL 에서 Actions 실행 id", () => {
+  assert.equal(lib.runIdOfCheckUrl("https://github.com/o/r/actions/runs/45801283138/job/139844839861"), "45801283138");
+  assert.equal(lib.runIdOfCheckUrl("https://ci.example.com/x"), "");
+});
+
+test("preexistingFailures: base 최신이 실패면, base 가 없으면 다른 브랜치 최신 2곳이 실패면 원래부터 깨진 것", () => {
+  const hist = [
+    { branch: "feat/b", jobs: { "Full E2E": "failure", Smoke: "success" } },
+    { branch: "feat/b", jobs: { "Full E2E": "success" } },          // 같은 브랜치의 옛 실행은 안 본다
+    { branch: "feat/c", jobs: { "Full E2E": "failure", Smoke: "failure" } },
+    { branch: "main", jobs: { Lint: "failure", Smoke: "success" } },
+  ];
+  assert.deepEqual(lib.preexistingFailures(["Full E2E", "Smoke", "Lint", "Unknown"], hist, "main"), ["Full E2E", "Lint"]);
+  // 다른 브랜치 한 곳만 실패면 아니다
+  assert.deepEqual(lib.preexistingFailures(["X"], [{ branch: "a", jobs: { X: "failure" } }], "main"), []);
+  // base 가 성공이면 다른 브랜치가 실패여도 아니다(이 PR 이 깬 것일 수 있다)
+  assert.deepEqual(lib.preexistingFailures(["X"], [{ branch: "a", jobs: { X: "failure" } }, { branch: "b", jobs: { X: "failure" } }, { branch: "main", jobs: { X: "success" } }], "main"), []);
+  // 취소는 판정에 쓰지 않고 그 브랜치의 다음(더 옛) 실행을 본다
+  assert.deepEqual(lib.preexistingFailures(["X"], [{ branch: "a", jobs: { X: "cancelled" } }, { branch: "b", jobs: { X: "timed_out" } }], "main"), []);
+  assert.deepEqual(lib.preexistingFailures(["X"], [{ branch: "a", jobs: { X: "cancelled" } }, { branch: "a", jobs: { X: "failure" } }, { branch: "b", jobs: { X: "timed_out" } }], "main"), ["X"]);
+  assert.deepEqual(lib.preexistingFailures(["X"], [{ branch: "main", jobs: { X: "cancelled" } }, { branch: "main", jobs: { X: "success" } }, { branch: "a", jobs: { X: "failure" } }, { branch: "b", jobs: { X: "failure" } }], "main"), []);
+});
+
+test("ciWithBaseline: 실패한 검사가 전부 원래부터 깨진 것일 때만 pass", () => {
+  const failed = [{ name: "Full E2E" }, { name: "Smoke" }];
+  assert.deepEqual(lib.ciWithBaseline("fail", failed, ["Full E2E", "Smoke"]), { state: "pass", preexisting: ["Full E2E", "Smoke"] });
+  assert.deepEqual(lib.ciWithBaseline("fail", failed, ["Full E2E"]), { state: "fail", preexisting: ["Full E2E"] });
+  assert.deepEqual(lib.ciWithBaseline("pass", [], ["x"]), { state: "pass", preexisting: [] });
+  assert.deepEqual(lib.ciWithBaseline("fail", [], ["x"]), { state: "fail", preexisting: [] });
+});

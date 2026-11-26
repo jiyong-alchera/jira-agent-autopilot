@@ -352,6 +352,52 @@ async function ghJsonStrict(args) {
 }
 const ownerRepo = (url) => String(url || "").replace(/\.git$/, "").replace(/^https?:\/\/github\.com\//, "").split("/").slice(0, 2).join("/");
 
+// ----- 원래부터 깨진 CI(baseline) -----
+// repo 의 최근 완료 실행(최신 먼저)과 그 작업별 결과. 10분 캐시 — PR 마다 매번 수십 번 조회하지 않는다.
+const BASELINE_TTL_MS = 10 * 60000;
+const BASELINE_RUNS = 15;
+const BASELINE = new Map();   // or → { at, history }
+async function baselineHistory(or) {
+  const hit = BASELINE.get(or);
+  if (hit && Date.now() - hit.at < BASELINE_TTL_MS) return hit.history;
+  const runs = await ghJsonStrict(["api", `repos/${or}/actions/runs?status=completed&per_page=${BASELINE_RUNS}`, "--jq", "[.workflow_runs[] | {id, branch: .head_branch}]"]);
+  const history = [];
+  for (const r of (runs || [])) {
+    const jobs = await ghJsonStrict(["api", `repos/${or}/actions/runs/${r.id}/jobs?per_page=100`, "--jq", "[.jobs[] | {name, conclusion}]"]).catch(() => null);
+    if (!jobs) continue;
+    const map = {};
+    for (const j of jobs) if (j && j.name && j.conclusion && j.conclusion !== "skipped") map[j.name] = j.conclusion;
+    history.push({ branch: r.branch || "", jobs: map });
+  }
+  BASELINE.set(or, { at: Date.now(), history });
+  return history;
+}
+// 실패 판정에 baseline 반영 — 실패한 검사가 전부 base·다른 PR 에서도 실패 중이면 pass 로 본다. 조회 실패면 판정 그대로.
+async function applyBaseline(or, baseRef, branch, state, failed) {
+  if (state !== "fail" || !failed || !failed.length) return { state, preexisting: [] };
+  try {
+    const history = (await baselineHistory(or)).filter((h) => h.branch !== branch);
+    return lib.ciWithBaseline(state, failed, lib.preexistingFailures(failed.map((f) => f.name), history, baseRef));
+  } catch (e) {
+    log(`CI baseline 조회 실패(판정 그대로): ${or} — ${e.message}`);
+    return { state, preexisting: [] };
+  }
+}
+const PREEXISTING_NOTIFIED = new Set();
+async function notePreexisting(task, tag, names) {
+  const k = `${tag}:${names.join(",")}`;
+  if (!names.length || PREEXISTING_NOTIFIED.has(k)) return;
+  PREEXISTING_NOTIFIED.add(k);
+  log(`${task.key} ${tag} 원래부터 깨진 검사(${names.join(", ")}) — base·다른 PR 에서도 실패 중이라 막지 않음`);
+  await slack(`ℹ️ [${EPIC_KEY}] ${task.key} — ${tag} 의 ${names.join(", ")} 는 base·다른 PR 에서도 실패 중인 검사라 이 PR 을 막지 않고 진행합니다. 그 검사 자체는 따로 고쳐야 합니다.`);
+}
+// 같은 head 커밋에서는 실패한 작업을 한 번만 다시 돌린다(취소·시간 초과·러너 부하로 난 실패를 걸러냄).
+const RERUN_DONE = new Set();
+function ghRerunFailed(or, runId) {
+  return new Promise((resolve) => {
+    execFile("gh", ["run", "rerun", String(runId), "--failed", "--repo", or], { env: BASE_ENV }, (err, _o, stderr) => resolve(err ? String(stderr || err.message).trim().slice(0, 200) : ""));
+  });
+}
 // 카드의 열린 봇 PR 들 — 승인 마커와 CI 상태를 함께 판정한다.
 // [{owner,number,url,sha,approved,ci,ciFailed}] 반환. gh 조회가 실패하면 throw 한다(빈 배열로 삼키지 않음).
 async function cardOpenPRs(key) {
@@ -359,7 +405,7 @@ async function cardOpenPRs(key) {
   for (const r of epicRepos) {
     const or = ownerRepo(r.url);
     const list = await ghJsonStrict(["pr", "list", "--repo", or, "--search", key, "--state", "open",
-      "--json", "number,url,title,headRefName,headRefOid,isDraft,statusCheckRollup,mergeable"]);
+      "--json", "number,url,title,headRefName,headRefOid,baseRefName,isDraft,statusCheckRollup,mergeable"]);
     for (const p of (list || [])) {
       if (p.isDraft) continue;
       // --search 는 PR 본문까지 훑어 형제 카드의 PR 까지 잡는다 → 브랜치/제목으로 이 카드 것만 남긴다.
@@ -372,10 +418,12 @@ async function cardOpenPRs(key) {
       const { approved, staleIds } = lib.approvalOf(comments, head);
       let ci = lib.ciStateOf(p.statusCheckRollup);
       if (ci === "none") ci = lib.ciStateWithRuns(ci, await actionRunsOf(or, p.headRefOid));
+      const ciFailed = lib.failedChecks(p.statusCheckRollup);
+      const base = await applyBaseline(or, p.baseRefName || "", p.headRefName || "", ci, ciFailed);
       prs.push({
         owner: or, number: p.number, url: p.url, sha: p.headRefOid || "", approved, staleApproval: staleIds.length > 0,
         mergeable: p.mergeable || "UNKNOWN",
-        ci, ciFailed: lib.failedChecks(p.statusCheckRollup),
+        ci: base.state, ciFailed: base.state === "pass" ? [] : ciFailed, ciPreexisting: base.preexisting,
       });
     }
   }
@@ -385,12 +433,13 @@ async function cardOpenPRs(key) {
 // 대시보드를 통해 이 카드의 자동화 PR 을 병합한다.
 // gh 로 직접 머지하지 않는 이유: 대시보드 병합 경로가 '병합 + 카드 완료 전환 + 완료 내역 최종 갱신 +
 // clone 정리' 를 함께 처리하기 때문. 카드가 완료돼야 await-merge 가 통과하므로 이 경로를 써야 한다.
-async function mergeViaDashboard(key) {
+// force: 러너가 '원래부터 깨진 검사' 로 판정한 실패만 남은 PR — 대시보드 병합 라우트의 CI 게이트를 넘긴다.
+async function mergeViaDashboard(key, force) {
   const dash = process.env.DASHBOARD_URL;
   if (!dash) return { ok: false, message: "DASHBOARD_URL 이 없어 자동 병합을 할 수 없습니다(대시보드 필요)." };
   try {
     const r = await fetch(`${dash}/api/cards/${encodeURIComponent(key)}/merge?project=${encodeURIComponent(project.id)}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal: AbortSignal.timeout(300000),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(force ? { force: true } : {}), signal: AbortSignal.timeout(300000),
     });
     const j = await r.json().catch(() => ({}));
     if (!j || !j.ok) return { ok: false, message: (j && (j.message || (j.errors || [])[0])) || `HTTP ${r.status}` };
@@ -530,11 +579,13 @@ async function actionRunsOf(or, sha) {
   } catch { return null; }
 }
 async function prCiState(or, number) {
-  const p = await ghJsonStrict(["pr", "view", String(number), "--repo", or, "--json", "state,headRefOid,statusCheckRollup"]);
+  const p = await ghJsonStrict(["pr", "view", String(number), "--repo", or, "--json", "state,headRefOid,headRefName,baseRefName,statusCheckRollup"]);
   const sha = (p && p.headRefOid) || "";
   let state = lib.ciStateOf(p && p.statusCheckRollup);
   if (state === "none") state = lib.ciStateWithRuns(state, await actionRunsOf(or, sha));
-  return { prState: (p && p.state) || "", sha, state, failed: lib.failedChecks(p && p.statusCheckRollup) };
+  const failed = lib.failedChecks(p && p.statusCheckRollup);
+  const base = await applyBaseline(or, (p && p.baseRefName) || "", (p && p.headRefName) || "", state, failed);
+  return { prState: (p && p.state) || "", sha, state: base.state, failed: base.state === "pass" ? [] : failed, preexisting: base.preexisting };
 }
 // CI 가 확정될 때까지(도는 체크가 없어질 때까지) 기다린다.
 async function waitCi(or, number) {
@@ -581,6 +632,24 @@ async function ciFixLoop(task, pr, max) {
     if (c.timeout) return { ok: false, reason: `${tag} CI 가 ${CI_WAIT_MAX_MS / 60000}분 안에 끝나지 않았습니다(아직 진행 중).`,
       park: { kind: "wait", until: Date.now() + 15 * 60000, reason: "CI 진행 중", wakeOnUpdate: false } };
     last = c;
+    if (c.preexisting && c.preexisting.length) await notePreexisting(task, tag, c.preexisting);
+
+    // 고치기 전에 같은 커밋에서 한 번만 실패한 작업을 다시 돌린다 — 취소·시간 초과·러너 부하로 난 실패면 이걸로 풀린다.
+    const rerunKey = `${tag}@${c.sha}`;
+    if (c.state === "fail" && c.sha && !RERUN_DONE.has(rerunKey)) {
+      RERUN_DONE.add(rerunKey);
+      const ids = [...new Set(c.failed.map((f) => lib.runIdOfCheckUrl(f.url)).filter(Boolean))];
+      const errs = [];
+      for (const id of ids) { const e = await ghRerunFailed(pr.owner, id); if (e) errs.push(`${id}: ${e}`); }
+      if (ids.length && errs.length < ids.length) {
+        log(`${task.key} ${tag} CI 실패(${c.failed.map((f) => f.name).join(", ")}) → 고치기 전에 실패한 작업만 한 번 다시 돌림 (실행 ${ids.join(", ")})`);
+        await slack(`🔁 [${EPIC_KEY}] ${task.key} — ${tag} CI 실패(${c.failed.map((f) => f.name).join(", ")}). 고치기 전에 실패한 작업만 한 번 다시 돌려 봅니다.`);
+        await sleep(CI_SETTLE_MS);
+        i -= 1;   // 재실행은 수정 회차로 세지 않는다
+        continue;
+      }
+      if (errs.length) log(`${task.key} ${tag} 실패 작업 재실행 못 함 → 바로 수정으로: ${errs.join(" · ")}`);
+    }
 
     if (c.state === "fail") {
       const names = c.failed.map((f) => f.name).join(", ");
@@ -805,7 +874,7 @@ async function stepAwaitMerge(task) {
       autoMergeTried = true;   // 한 번만 시도 — 실패하면 사람이 봐야 한다(무한 재시도로 PR 을 계속 두드리지 않는다)
       log(`${task.key} 승인 상태로 ${opts.autoMergeAfterMin}분 경과 → 자동 병합 시도 (PR ${openPRs.length}건)`);
       await slack(`🤖 [${EPIC_KEY}] ${task.key} — 리뷰 승인 후 ${opts.autoMergeAfterMin}분간 병합되지 않아 자동 병합합니다 (PR ${openPRs.length}건).`);
-      const r = await mergeViaDashboard(task.key);
+      const r = await mergeViaDashboard(task.key, openPRs.some((p) => (p.ciPreexisting || []).length));
       if (r.ok) {
         log(`${task.key} 자동 병합 완료 (${r.merged}건${r.doneStatus ? ` · 카드 ${r.doneStatus}` : ""})`);
         await slack(`✅ [${EPIC_KEY}] ${task.key} 자동 병합 완료 — PR ${r.merged}건${r.doneStatus ? ` · 카드 ${r.doneStatus}` : ""}`);

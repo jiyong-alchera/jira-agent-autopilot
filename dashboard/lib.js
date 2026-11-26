@@ -991,6 +991,46 @@ function failedChecks(rollup) {
       url: c.detailsUrl || c.targetUrl || "",
     }));
 }
+// ----- 원래부터 깨진 CI 판정(baseline) -----
+// PR 이 고치지 않은(고칠 범위가 아닌) 검사가 base·다른 PR 에서도 실패 중이면 그 PR 탓이 아니다 — 막지 않는다.
+// 2026-11-26 ekyb-web-test-automation 옛 Full E2E(10월부터 실패)·physical-ai 취소된 작업 때문에
+// 'CI 수정 5회 반복 → 중단' 을 되풀이하던 일 대응.
+// 체크 상세 URL 의 Actions 실행 id(…/actions/runs/<id>/job/<id>). 없으면 "".
+function runIdOfCheckUrl(url) {
+  const m = String(url || "").match(/\/actions\/runs\/(\d+)/);
+  return m ? m[1] : "";
+}
+// history: 최근 완료 실행(최신 먼저) [{ branch, jobs: { <작업 이름>: <conclusion> } }]. 이 PR 브랜치 것은 빼고 넘긴다.
+// 이름별로 그 작업이 있는 실행을 브랜치마다 최신 하나만 본다.
+//   base 브랜치의 최신 결과가 실패면 원래부터 깨진 것
+//   base 결과가 없으면 서로 다른 브랜치 최신 2곳이 모두 실패일 때 원래부터 깨진 것(한 곳만으로는 그 PR 탓일 수 있다)
+// → 원래부터 깨진 작업 이름 배열
+function preexistingFailures(failedNames, history, baseBranch) {
+  // 취소는 판정에 쓰지 않는다 — 새 커밋이 오면 지난 실행을 취소하는 동시 실행 규칙 때문에 흔하고, 결과를 말해 주지 않는다.
+  const bad = (c) => /^(failure|timed_out|startup_failure)$/i.test(String(c || ""));
+  const usable = (c) => !/^(cancelled|skipped|neutral|stale)$/i.test(String(c || ""));
+  const out = [];
+  for (const name of failedNames || []) {
+    const seenBranch = new Set();
+    const latest = [];
+    for (const h of history || []) {
+      if (!h || !h.jobs || !(name in h.jobs) || !usable(h.jobs[name]) || seenBranch.has(h.branch)) continue;
+      seenBranch.add(h.branch);
+      latest.push({ branch: h.branch, conclusion: h.jobs[name] });
+    }
+    const base = latest.find((x) => x.branch === baseBranch);
+    if (base ? bad(base.conclusion) : (latest.length >= 2 && latest.slice(0, 2).every((x) => bad(x.conclusion)))) out.push(name);
+  }
+  return out;
+}
+// 실패 판정에 baseline 을 반영 → { state, preexisting: [이름] }. 실패한 검사가 전부 원래부터 깨진 것일 때만 pass 로 본다.
+function ciWithBaseline(state, failed, preexisting) {
+  if (state !== "fail") return { state, preexisting: [] };
+  const names = (failed || []).map((f) => f.name);
+  const pre = new Set(preexisting || []);
+  if (names.length && names.every((n) => pre.has(n))) return { state: "pass", preexisting: names };
+  return { state, preexisting: names.filter((n) => pre.has(n)) };
+}
 // 체크가 하나도 없어도 head 에 대기·진행 중인 Actions 실행이 있으면 CI 는 아직 도는 중이다.
 // 러너 대기열이 밀리면 체크 등록이 수 분씩 늦어, 그 사이의 'none' 을 'CI 없는 repo' 로 읽으면 실패를 놓친다.
 // runs: GET /repos/{o}/{r}/actions/runs?head_sha= 의 workflow_runs([{status}]). 조회 실패면 null → 판정 유지.
@@ -1448,6 +1488,7 @@ module.exports = {
   EPIC_CONFLICT_MIN_DEFAULT, EPIC_CONFLICT_MIN_LIMIT, clampConflictMin, isConflicting, conflictingPRs, shouldAutoResolveConflict,
   REVIEW_SUPERSEDED_CI, REVIEW_SUPERSEDED_CONFLICT, REVIEW_SUPERSEDED_STALE, supersededBody,
   parseParkMarker, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
+  runIdOfCheckUrl, preexistingFailures, ciWithBaseline,
   approvalOf, approvalNeedsCommitTime, isTransientGhError,
   EPIC_RETRY_MAX_DEFAULT, EPIC_RETRY_MAX_LIMIT, EPIC_RETRY_BACKOFF_MIN, clampRetryMax,
   parseUsageLimitReset, classifyPause, planRetry,
