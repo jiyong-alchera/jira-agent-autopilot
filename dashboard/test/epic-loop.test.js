@@ -804,7 +804,7 @@ test("summarizeEpicRuns: 갱신 시각·상태가 바뀌어도 순서는 그대�
 
 test("summarizeEpicRuns: workers 없는 예전 상태 파일은 current/step 으로 카드 행을 만든다", () => {
   const [r] = lib.summarizeEpicRuns([{ project: "a", key: "E-1", run: { epic: "E-1", status: "paused", current: { key: "T-9", summary: "옛" }, step: "ci" } }]);
-  assert.deepStrictEqual(r.workers, [{ key: "T-9", summary: "옛", step: "ci", stepStartedAt: null, status: "failed", reason: "" }]);
+  assert.deepStrictEqual(r.workers, [{ key: "T-9", summary: "옛", step: "ci", stepStartedAt: null, status: "failed", reason: "", wakeAt: null, parkKind: "" }]);
   assert.deepStrictEqual(lib.summarizeEpicRuns([{ project: "a", key: "E-2", run: { epic: "E-2", status: "stopped" } }])[0].workers, []);
 });
 
@@ -1202,4 +1202,24 @@ test("parseAgentRequests: 후속 카드·실행 취소 요청을 읽고, 같은 
   assert.equal(r.followups[2].body, "");
   assert.deepEqual(r.cancels, [{ repo: "AlcheraInc/aml-lite", runId: "45636414351" }]);
   assert.deepEqual(lib.parseAgentRequests(""), { followups: [], cancels: [] });
+});
+
+test("epicDigest: 멈춘 에픽·멈춘 카드·사람 작업 대기만 모으고, 시각 대기·진행 중은 뺀다", () => {
+  const runs = [
+    { project: "aml", projectName: "AML", epic: "AML-1", status: "paused", reason: "AML-2 · ci: CI 수정 반복", workers: [{ key: "AML-2", step: "ci", status: "failed", reason: "x" }] },
+    { project: "ekyb", projectName: "eKYB", epic: "E-1", status: "running", reason: "", workers: [
+      { key: "E-2", step: "build", status: "running" },
+      { key: "E-3", step: "build", status: "waiting", parkKind: "wait", reason: "9시 뒤" },
+      { key: "E-4", step: "build", status: "waiting", parkKind: "needs-human", reason: "QA 키로 실측" },
+      { key: "E-5", step: "approve", status: "failed", reason: "리뷰 승인이 남았습니다" },
+    ] },
+    { project: "p", projectName: "P", epic: "P-1", status: "running", workers: [{ key: "P-2", status: "running" }] },
+  ];
+  const d = lib.epicDigest(runs, { jiraSite: "x.atlassian.net" });
+  assert.equal(d.count, 3);
+  assert.match(d.byProject.aml, /에픽 <https:\/\/x\.atlassian\.net\/browse\/AML-1\|AML-1> 멈춤/);
+  assert.match(d.byProject.ekyb, /E-4.*사람 작업 대기 — QA 키로 실측/);
+  assert.match(d.byProject.ekyb, /E-5.*approve 멈춤/);
+  assert.doesNotMatch(d.text, /E-3|E-2|P-1/);
+  assert.equal(lib.epicDigest([runs[2]]).text, "");
 });

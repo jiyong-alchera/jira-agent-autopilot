@@ -575,7 +575,8 @@ function summarizeEpicRuns(entries) {
       reason: st.reason || "", index: st.index || 0, total: st.total || 0, repos: st.repos || [],
       startedAt: st.startedAt || null, updatedAt: st.updatedAt || null,
       retry: st.retry ? { willRetry: !!st.retry.willRetry, at: st.retry.at || null, attempt: st.retry.attempt || 0, max: st.retry.max || 0 } : null,
-      workers: ws.map((w) => ({ key: w.key, summary: w.summary || "", step: w.step || "", stepStartedAt: w.stepStartedAt || null, status: w.status || "running", reason: w.reason || "" })),
+      workers: ws.map((w) => ({ key: w.key, summary: w.summary || "", step: w.step || "", stepStartedAt: w.stepStartedAt || null, status: w.status || "running", reason: w.reason || "",
+        wakeAt: w.wakeAt || null, parkKind: w.parkKind || "" })),
     });
   }
   const cmp = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
@@ -638,6 +639,30 @@ function parkFromOutput(text, nowMs, opts) {
   if (!last || !/(담당자|사람)[^.\n]{0,20}(결정|확인|판단)|결정(이)?\s*필요/.test(last)) return null;
   const now = nowMs == null ? Date.now() : nowMs;
   return { kind: "needs-human", until: now + clampParkHumanMin((opts || {}).humanRecheckMin) * 60000, reason: clip(mdStrip(last), 300), wakeOnUpdate: true };
+}
+// ----- 하루 한 번 요약: 사람이 봐야 할 것만 -----
+// 대기·자동 재시도로 스스로 풀리는 것은 빼고, 멈춘 에픽·멈춘 카드·사람 작업 대기 카드만 모은다.
+// runs: summarizeEpicRuns 결과 → { text, count, byProject: { <project>: text } }
+function epicDigest(runs, opts) {
+  const o = opts || {};
+  const site = o.jiraSite ? (k) => `<https://${o.jiraSite}/browse/${k}|${k}>` : (k) => k;
+  const cut = (t) => clip(mdStrip(t || "사유 없음"), 160);
+  const byProject = {};
+  let count = 0;
+  for (const r of runs || []) {
+    const lines = [];
+    if (["paused", "stopped"].includes(r.status)) lines.push(`⏸ 에픽 ${site(r.epic)} ${r.status === "stopped" ? "중지됨" : "멈춤"} — ${cut(r.reason)}`);
+    for (const w of r.workers || []) {
+      if (w.status === "failed" && r.status === "running") lines.push(`⏸ ${site(w.key)} · ${w.step} 멈춤 — ${cut(w.reason)}`);
+      if (w.status === "waiting" && w.parkKind === "needs-human") lines.push(`🙋 ${site(w.key)} 사람 작업 대기 — ${cut(w.reason)}`);
+    }
+    if (!lines.length) continue;
+    count += lines.length;
+    const head = `*${r.projectName || r.project}* · ${site(r.epic)}`;
+    byProject[r.project] = [byProject[r.project], head, ...lines.map((l) => `• ${l}`)].filter(Boolean).join("\n");
+  }
+  const body = Object.values(byProject).join("\n\n");
+  return { count, byProject, text: count ? `📋 오늘 사람이 봐야 할 자동화 항목 ${count}건\n\n${body}` : "" };
 }
 // ----- 에이전트 요청을 러너가 대신 처리 -----
 // 헤드리스 에이전트는 Jira 카드 생성·CI 실행 취소가 권한 판정에서 자주 거절된다(2026-11-25~26 REWORK_FAILED 5건).
@@ -1526,7 +1551,7 @@ module.exports = {
   EPIC_CONFLICT_MIN_DEFAULT, EPIC_CONFLICT_MIN_LIMIT, clampConflictMin, isConflicting, conflictingPRs, shouldAutoResolveConflict,
   REVIEW_SUPERSEDED_CI, REVIEW_SUPERSEDED_CONFLICT, REVIEW_SUPERSEDED_STALE, supersededBody,
   parseParkMarker, parkFromOutput, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
-  parseAgentRequests, FOLLOWUP_MAX_PER_CARD,
+  parseAgentRequests, FOLLOWUP_MAX_PER_CARD, epicDigest,
   runIdOfCheckUrl, preexistingFailures, ciWithBaseline,
   approvalOf, approvalNeedsCommitTime, isTransientGhError,
   EPIC_RETRY_MAX_DEFAULT, EPIC_RETRY_MAX_LIMIT, EPIC_RETRY_BACKOFF_MIN, clampRetryMax,

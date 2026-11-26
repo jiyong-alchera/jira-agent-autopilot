@@ -1268,6 +1268,55 @@ app.get("/api/epics", async (req, res) => {
   } catch (e) { fail(res, e); }
 });
 // 전 프로젝트의 에픽 실행 개요 — 상태 파일만 읽는다(Jira 조회 없음, 5초 폴링용).
+// ----- 하루 한 번 요약(lib.epicDigest): 멈춘 에픽·멈춘 카드·사람 작업 대기 카드만 -----
+function allEpicRuns() {
+  const entries = [];
+  for (const p of listProjects()) {
+    const cfg = getProject(p.id);
+    let files = [];
+    try { files = fs.readdirSync(stateDirOf(cfg)).filter((f) => f.endsWith(".epic.json")); } catch { continue; }
+    for (const f of files) {
+      const key = f.replace(/\.epic\.json$/, "");
+      try { entries.push({ project: cfg.id, projectName: cfg.name || cfg.id, key, run: epicRunStatus(cfg, key) }); } catch {}
+    }
+  }
+  return lib.summarizeEpicRuns(entries);
+}
+function buildDigest() {
+  const runs = allEpicRuns();
+  const sites = {};
+  for (const r of runs) { try { sites[r.project] = getProject(r.project).jiraSite || ""; } catch {} }
+  const perUrl = new Map();
+  let count = 0;
+  for (const r of runs) {
+    const d = lib.epicDigest([r], { jiraSite: sites[r.project] });
+    if (!d.count) continue;
+    count += d.count;
+    const url = (getProjectCreds(r.project) || {}).slackWebhookUrl || "";
+    perUrl.set(url, [...(perUrl.get(url) || []), d.byProject[r.project]]);
+  }
+  return { count, perUrl, text: count ? `📋 오늘 사람이 봐야 할 자동화 항목 ${count}건\n\n${[...perUrl.values()].flat().join("\n\n")}` : "" };
+}
+const DIGEST_HOUR_KST = 9;
+let lastDigestDay = "";
+async function scheduledDigest() {
+  const kst = new Date(Date.now() + 9 * 3600000);
+  const day = kst.toISOString().slice(0, 10);
+  if (kst.getUTCHours() !== DIGEST_HOUR_KST || lastDigestDay === day) return;
+  lastDigestDay = day;
+  const d = buildDigest();
+  console.log(`[digest] ${day} 사람이 볼 항목 ${d.count}건`);
+  for (const [url, parts] of d.perUrl) {
+    if (!url) continue;
+    const text = `📋 오늘 사람이 봐야 할 자동화 항목\n\n${parts.join("\n\n")}`;
+    try { await fetch(url, { method: "POST", headers: { "Content-type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(10000) }); } catch {}
+  }
+}
+app.get("/api/epics/digest", (req, res) => {
+  const d = buildDigest();
+  res.json({ ok: true, count: d.count, text: d.text });
+});
+
 app.get("/api/epics/runs", (req, res) => {
   const entries = [];
   for (const p of listProjects()) {
@@ -2385,6 +2434,8 @@ app.listen(PORT, () => {
   const EPIC_RETRY_SCAN_MS = 60000;
   const scanRetries = async () => { try { await retryPausedEpics(); } catch (e) { console.warn("[epic-retry] 스캔 오류:", e.message); } };
   setInterval(scanRetries, EPIC_RETRY_SCAN_MS).unref?.();
+  setInterval(() => { scheduledDigest().catch((e) => console.warn("[digest] 오류:", e.message)); }, 10 * 60000).unref?.();
+  console.log(`  하루 요약(사람이 볼 항목): 매일 ${DIGEST_HOUR_KST}시(KST) Slack`);
   setTimeout(scanRetries, 12000).unref?.();
   console.log(`  에픽 자동 재시도 감시: ${EPIC_RETRY_SCAN_MS / 1000}s 주기`);
   const scanDecisions = async () => { try { await autoDecidePending(); } catch (e) { console.warn("[auto-decide] 스캔 오류:", e.message); } };

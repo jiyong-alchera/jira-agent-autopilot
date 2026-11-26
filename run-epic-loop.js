@@ -1057,7 +1057,7 @@ async function failureNotice(r, tail) {
       const p = r.park;
       const at = new Date(p.until).toISOString().replace(/\.\d{3}Z$/, "Z");
       const what = p.kind === "needs-human" ? `사람 작업 대기 — ${p.reason || r.reason}` : `${p.reason || "시각 대기"} — ${new Date(p.until).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })} 에 다시 시도`;
-      setWorker(r.key, { status: "waiting", step: r.step, reason: what, wakeAt: at });
+      setWorker(r.key, { status: "waiting", step: r.step, reason: what, wakeAt: at, parkKind: p.kind });
       log(`대기: ${r.key} · ${r.step} — ${what} (${count}회째)`);
       history(r.key, "parked");
       notify(`⏳ [${EPIC_KEY}] ${r.key} · ${r.step} — ${what}. 이 카드만 대기로 돌리고 다른 카드는 계속 진행합니다${p.kind === "needs-human" ? " (카드에 코멘트가 달리면 바로 다시 시도)" : ""}.`);
@@ -1066,7 +1066,7 @@ async function failureNotice(r, tail) {
       const label = why === "card-updated" ? "카드에 새 활동" : why === "request" ? "다시 시도 요청" : "대기 시각 도래";
       log(`대기 해제: ${t.key} · ${step} (${label})`);
       notify(`🔁 [${EPIC_KEY}] ${t.key} · ${step} — ${label}, 다시 시도합니다`);
-      setWorker(t.key, { step, stepStartedAt: nowIso(), status: "running", reason: "", wakeAt: null, ...AWAIT_RESET });
+      setWorker(t.key, { step, stepStartedAt: nowIso(), status: "running", reason: "", wakeAt: null, parkKind: "", ...AWAIT_RESET });
     },
     // ci·approve 에서 다시 시도하면 [이어서 진행]과 같이 미승인 PR 에 리뷰 루프를 한 번 다시 태운다.
     retryStep: (t, step) => { if (lib.reviewOnResume(step)) REVIEW_ON_RESUME.add(t.key); return step; },
