@@ -1183,3 +1183,23 @@ test("parkFromOutput: 선택지 없이 '담당자 결정 필요' 로만 끝나�
   // 대기 표시가 있으면 그것이 우선
   assert.equal(lib.parkFromOutput("WAIT_UNTIL: 2026-11-26T21:00:00Z — CI\nREWORK_FAILED: 담당자 결정 필요", now).kind, "wait");
 });
+
+test("parseAgentRequests: 후속 카드·실행 취소 요청을 읽고, 같은 제목은 한 번·한 실행당 3장까지", () => {
+  const out = [
+    "작업 끝",
+    "FOLLOWUP_CARD: [E2E] 리뷰어 12개 복구 — OTP 000000 으로 가짜 스택에서 통과",
+    "**FOLLOWUP_CARD: [E2E] 리뷰어 12개 복구 — 중복**",
+    "FOLLOWUP_CARD: 두 번째 - 설명",
+    "FOLLOWUP_CARD: 세 번째",
+    "FOLLOWUP_CARD: 네 번째(넘침)",
+    "CANCEL_RUN: AlcheraInc/aml-lite#45636414351",
+    "CANCEL_RUN: AlcheraInc/aml-lite 45636414351",
+    "CANCEL_RUN: 잘못된 형식",
+  ].join("\n");
+  const r = lib.parseAgentRequests(out);
+  assert.deepEqual(r.followups.map((f) => f.title), ["[E2E] 리뷰어 12개 복구", "두 번째", "세 번째"]);
+  assert.equal(r.followups[0].body, "OTP 000000 으로 가짜 스택에서 통과");
+  assert.equal(r.followups[2].body, "");
+  assert.deepEqual(r.cancels, [{ repo: "AlcheraInc/aml-lite", runId: "45636414351" }]);
+  assert.deepEqual(lib.parseAgentRequests(""), { followups: [], cancels: [] });
+});

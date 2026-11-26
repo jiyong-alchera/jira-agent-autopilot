@@ -639,6 +639,31 @@ function parkFromOutput(text, nowMs, opts) {
   const now = nowMs == null ? Date.now() : nowMs;
   return { kind: "needs-human", until: now + clampParkHumanMin((opts || {}).humanRecheckMin) * 60000, reason: clip(mdStrip(last), 300), wakeOnUpdate: true };
 }
+// ----- 에이전트 요청을 러너가 대신 처리 -----
+// 헤드리스 에이전트는 Jira 카드 생성·CI 실행 취소가 권한 판정에서 자주 거절된다(2026-11-25~26 REWORK_FAILED 5건).
+// 에이전트는 표시만 남기고, 러너가 정해진 API 로 처리한다 — 허용된 두 동작만 하므로 범위가 좁다.
+//   FOLLOWUP_CARD: <제목> — <무엇을 할지 한 줄>   같은 에픽 아래 후속 카드
+//   CANCEL_RUN: <owner/repo>#<실행 id>            이 에픽 대상 repo 의 Actions 실행 취소
+const FOLLOWUP_MAX_PER_RUN = 3;
+const FOLLOWUP_MAX_PER_CARD = 5;
+function parseAgentRequests(text) {
+  const followups = [];
+  const cancels = [];
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.replace(/^[\s*`>-]+/, "").replace(/[\s*`]+$/, "");
+    let m = line.match(/^FOLLOWUP_CARD\s*:\s*(.+)$/);
+    if (m) {
+      const parts = m[1].split(/\s+[—–]\s+|\s+-\s+/);
+      const title = clip(mdStrip(parts[0]), 200);
+      const body = clip(mdStrip(parts.slice(1).join(" — ")), 1000);
+      if (title && !followups.some((f) => f.title === title) && followups.length < FOLLOWUP_MAX_PER_RUN) followups.push({ title, body });
+      continue;
+    }
+    m = line.match(/^CANCEL_RUN\s*:\s*([\w.-]+\/[\w.-]+)\s*[#\s]\s*(\d+)\b/);
+    if (m && !cancels.some((c) => c.repo === m[1] && c.runId === m[2])) cancels.push({ repo: m[1], runId: m[2] });
+  }
+  return { followups, cancels };
+}
 // 에픽 슬롯 스케줄러 — 선행이 없는 카드를 capacity() 장까지 함께 돌린다. 부수효과는 전부 훅으로 받는다
 // (러너는 Jira·gh·Slack 을 붙이고, 테스트는 가짜 카드로 순서·동시성·중단 규칙을 검증한다).
 //   h.fetchChildren()        미완료 하위 태스크(순위순). 실패하면 throw
@@ -1501,6 +1526,7 @@ module.exports = {
   EPIC_CONFLICT_MIN_DEFAULT, EPIC_CONFLICT_MIN_LIMIT, clampConflictMin, isConflicting, conflictingPRs, shouldAutoResolveConflict,
   REVIEW_SUPERSEDED_CI, REVIEW_SUPERSEDED_CONFLICT, REVIEW_SUPERSEDED_STALE, supersededBody,
   parseParkMarker, parkFromOutput, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
+  parseAgentRequests, FOLLOWUP_MAX_PER_CARD,
   runIdOfCheckUrl, preexistingFailures, ciWithBaseline,
   approvalOf, approvalNeedsCommitTime, isTransientGhError,
   EPIC_RETRY_MAX_DEFAULT, EPIC_RETRY_MAX_LIMIT, EPIC_RETRY_BACKOFF_MIN, clampRetryMax,

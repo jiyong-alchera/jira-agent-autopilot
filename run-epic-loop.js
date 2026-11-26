@@ -310,13 +310,58 @@ async function taskEnv(key) {
 }
 // 실패 사유 분류용으로 엔진 출력의 끝부분만 남긴다(사용량 한도 메시지·해제 시각이 여기 찍힌다).
 const tailOf = (out, n = 2000) => String(out || "").slice(-n);
+// ----- 에이전트 요청(FOLLOWUP_CARD·CANCEL_RUN)을 러너가 대신 처리 — lib.parseAgentRequests -----
+const followupFile = (key) => path.join(STATE_DIR, `${key}.followups.json`);
+function readFollowups(key) { try { return JSON.parse(fs.readFileSync(followupFile(key), "utf8")) || []; } catch { return []; } }
+async function createFollowups(key, reqs) {
+  const done = readFollowups(key);
+  const fresh = reqs.filter((f) => !done.some((d) => d.title === f.title)).slice(0, Math.max(0, lib.FOLLOWUP_MAX_PER_CARD - done.length));
+  if (!fresh.length) return;
+  const src = await jira("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=project,issuetype,labels,assignee`);
+  const f = src.fields || {};
+  const labels = (f.labels || []).filter((l) => l.startsWith(lib.REPO_LABEL_PREFIX));
+  const made = [];
+  for (const r of fresh) {
+    const desc = `${r.body || r.title}\n\n원래 카드: ${key} — 자동화가 그 카드를 처리하다 나눈 후속 일입니다(에이전트 요청).`;
+    const res = await jira("POST", "/rest/api/3/issue", { fields: {
+      project: { key: f.project && f.project.key }, issuetype: { id: f.issuetype && f.issuetype.id }, parent: { key: EPIC_KEY },
+      summary: r.title, description: lib.mdToADF(desc), labels,
+      ...(f.assignee && f.assignee.accountId ? { assignee: { accountId: f.assignee.accountId } } : {}),
+    } });
+    made.push(res.key);
+    done.push({ title: r.title, key: res.key, at: nowIso() });
+    fs.writeFileSync(followupFile(key), JSON.stringify(done, null, 2));
+  }
+  await jira("POST", `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { body: lib.mdToADF(`[자동화] 후속 카드를 만들었습니다: ${made.join(", ")}\n\n${fresh.map((r, i) => `* ${made[i]} — ${r.title}`).join("\n")}`) }).catch(() => {});
+  log(`${key} 후속 카드 생성: ${made.join(", ")}`);
+  history(key, "followup", { created: made });
+  await slack(`🧩 [${EPIC_KEY}] ${key} — 후속 카드 ${made.length}장을 만들었습니다: ${fresh.map((r, i) => `${made[i]} ${r.title}`).join(" · ")}`);
+}
+async function cancelRuns(key, reqs) {
+  const allowed = new Set(epicRepos.map((r) => ownerRepo(r.url)));
+  for (const c of reqs) {
+    if (!allowed.has(c.repo)) { log(`${key} 실행 취소 요청 무시(이 에픽 대상 repo 아님): ${c.repo}#${c.runId}`); continue; }
+    const err = await new Promise((resolve) => execFile("gh", ["run", "cancel", c.runId, "--repo", c.repo], { env: BASE_ENV }, (e, _o, se) => resolve(e ? String(se || e.message).trim().slice(0, 200) : "")));
+    log(`${key} 실행 취소 요청 ${c.repo}#${c.runId}: ${err ? `실패 — ${err}` : "취소함"}`);
+  }
+}
+async function handleAgentRequests(key, out) {
+  const req = lib.parseAgentRequests(out);
+  if (req.followups.length) await createFollowups(key, req.followups).catch((e) => log(`${key} 후속 카드 생성 실패: ${e.message}`));
+  if (req.cancels.length) await cancelRuns(key, req.cancels).catch((e) => log(`${key} 실행 취소 실패: ${e.message}`));
+}
 function runScript(script, args, env) {
   return new Promise((resolve) => {
     const c = spawn("bash", [path.join(SELF, script), ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     const pipe = (s) => s.on("data", (d) => { out += d; process.stdout.write(d); });
     pipe(c.stdout); pipe(c.stderr);
-    c.on("close", (code) => resolve({ code: code == null ? 1 : code, out }));
+    c.on("close", (code) => {
+      const r = { code: code == null ? 1 : code, out };
+      const key = String(args[0] || "");
+      if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return resolve(r);
+      handleAgentRequests(key, out).catch(() => {}).finally(() => resolve(r));
+    });
     c.on("error", (e) => resolve({ code: 1, out: `${out}\n${e.message}` }));
   });
 }
