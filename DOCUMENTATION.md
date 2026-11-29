@@ -250,6 +250,10 @@ Sentry 가 잡은 에러를 **「Sentry 작동 업무 처리」 에픽의 하위
 
 **claude 상세 실행 로그(#관찰성)**: claude 를 `--output-format stream-json --verbose` 로 실행하고 `render-claude-stream.js` 로 사람이 읽는 전사(🔧 도구 호출·💬 메시지·↳ 도구 결과·✅ 결과)를 카드별 `agent-logs/<KEY>-<phase>.log` 에 라이브 기록한다. 최종 결과 텍스트는 별도로 추출해 기존 SKIP/PR 파싱·성공/실패 판정에 사용한다(자동화 동작에는 영향 없음). node/렌더러가 없으면 기존 텍스트 모드로 폴백. 대시보드 카드 상세에서 "엔진 실행 로그"로 조회(3초 갱신).
 
+**토큰 사용량 기록**: 렌더러는 실행이 끝날 때(stream-json `result` 이벤트) 그 실행의 턴 수 · 캐시 읽기 · 캐시 쓰기 · 출력 토큰 · 비용을 로그 끝에 `📊 토큰: …` 한 줄로 남기고, 같은 폴더의 `agent-logs/usage.jsonl` 에 `{ts, key, phase, turns, costUsd, durationMs, input, cacheWrite, cacheRead, output}` 한 줄을 덧붙인다(카드 · 단계는 로그 파일 이름 `<KEY>-<phase>.log` 에서 읽음). 어느 단계 · 카드가 토큰을 많이 쓰는지 집계할 때 쓴다.
+
+**맥락 아끼기 규칙(`CONTEXT_INSTR`)**: 엔진은 매 턴 지금까지의 대화 전체를 다시 읽으므로, 한 번 받은 출력은 실행이 끝날 때까지 매 턴 비용이 된다. 2026-11-30 측정(최근 7일 build 223회)에서 build 가 전체 토큰의 73%였고, 그 맥락은 heredoc · 스크립트로 파일을 통째로 다시 쓰는 입력(약 17%)과 `sed -n` · `cat` · `head` 로 파일 읽기(약 36%, 그중 57%가 같은 파일 다시 읽기)가 채웠다. 테스트 출력은 4%뿐이었다. 그래서 모든 단계 프롬프트 공통 꼬리말(프로젝트 규칙 바로 앞)에 다음을 넣는다: 기존 파일 수정은 Edit 로 바뀌는 부분만, 파일은 `grep -n` 으로 찾은 범위만 한 번 읽고 확인은 `git diff`, 긴 출력은 `tail` · `grep` 으로 필요한 줄만, 실패 수정 중엔 실패한 테스트만 다시 돌리고 전체 스위트는 마지막에 한 번, Jira 카드는 한 번만 조회.
+
 **Slack 알림(#6)**: `SLACK_WEBHOOK_URL` 이 설정돼 있으면 카드가 처리 완료(success)될 때 `✅ [KEY] phase 처리 완료 · PR · branch` 메시지를, 최대 재시도 초과 실패 시 `❌ … 수동 확인 필요` 메시지를 Slack 으로 보낸다. 미설정이면 알림은 스킵된다(스킵/답변대기 케이스는 알리지 않음).
 
 도구 의존성: `git`, `claude` (build 단계는 추가로 `gh`).
@@ -1088,6 +1092,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ slack-socket.js          # Slack 버튼 클릭 수신(Socket Mode) → 대시보드 API 실행
    ├─ test/lib.test.js         # 단위 테스트 (node:test) — `npm test`
    ├─ test/retention.test.js   # 오래된 작업 정리(보관 기간) 판단 회귀 테스트 — 무엇을 지우고 남기는지
+   ├─ test/render-usage.test.js    # 렌더러가 실행별 토큰 사용량을 로그 · usage.jsonl 에 남기는지
    ├─ test/approval-head.test.js   # 승인 마커가 지금 PR head 에 대한 것인지(lib.approvalOf)·GitHub 일시 오류 판정 회귀 테스트
    ├─ test/review-loop.test.js # run-review-loop.sh 회귀 테스트 (하위 스크립트·gh 스텁, 네트워크 불필요)
    ├─ test/review-approve-ci-gate.test.js # 승인 알림 CI 게이트 회귀 테스트 (ci-state.js 스텁)
