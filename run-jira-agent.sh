@@ -246,6 +246,7 @@ trap on_exit EXIT
 
 # ===== 대상 repo 목록 파싱 (CARD_REPOS: name\turl\tbaseBranch\tenvSrc\tenvDest; 없으면 REPO_URL 단일) =====
 declare -a R_NAME R_URL R_BRANCH R_ENVSRC R_ENVDEST
+REPO_DIRS=()
 if [[ -n "${CARD_REPOS}" ]]; then
   while IFS=$'\x1f' read -r _n _u _b _es _ed; do
     [[ -z "${_u:-}" ]] && continue
@@ -295,6 +296,7 @@ for idx in "${!R_URL[@]}"; do
     echo ">> [${ISSUE_KEY}] (${rn}) env 복사: ${res} -> ${ed}"
   fi
   REPO_LIST_TEXT="${REPO_LIST_TEXT}- ${rn} (base 브랜치 ${rb}): ${rd}"$'\n'
+  REPO_DIRS+=("${rd}")
 done
 cd "${CLONE_BASE}"
 echo ">> [${ISSUE_KEY}] 작업 베이스: $(pwd)"
@@ -560,6 +562,10 @@ CLAUDE_LOG="${CLAUDE_LOG_DIR}/${ISSUE_KEY}-${PHASE}.log"
 # 엔진 실행: claude 는 stream-json 렌더 로그, codex/gemini 는 평문 로그로 폴백.
 # 최종 결과 텍스트는 CLAUDE_OUT 으로 추출, 종료코드는 ENGINE_STATUS.
 set +e
+# Artifact 도구는 정의만으로 매 턴 약 1.4만 토큰 — 대상 repo 규칙이 게시를 요구하는 build 계열에만 켠다(env 로 직접 주면 그 값).
+[[ -z "${CLAUDE_ARTIFACT:-}" ]] && CLAUDE_ARTIFACT="$(engine_artifact_auto "${PHASE}" "${CI_FIX:-}" ${REPO_DIRS[@]+"${REPO_DIRS[@]}"})"
+export CLAUDE_ARTIFACT
+echo ">> [${ISSUE_KEY}] Artifact 도구: $([[ "${CLAUDE_ARTIFACT}" == "1" ]] && echo 켬 || echo 끔)"
 engine_exec "${PROMPT}" "${CLAUDE_LOG}" "${CLAUDE_OUT}"
 [[ "${ENGINE_STATUS}" -eq 0 ]]; CLAUDE_OK=$?
 set -e

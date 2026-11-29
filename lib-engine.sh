@@ -10,10 +10,15 @@
 #   MODEL    엔진에 넘길 모델명(비우면 엔진 기본값)
 #   CODEX_CMD / GEMINI_CMD   설치 버전별 플래그가 다를 때 명령 자체를 덮어쓰기 위한 훅
 #            (예: CODEX_CMD="codex exec". 프롬프트는 마지막 인자로 append 된다.)
-#   CLAUDE_ARTIFACT / CLAUDE_CHROME   claude 헤드리스에 Artifact 도구·Chrome 도구를 켬(기본 1, 0이면 끔)
+#   CLAUDE_ARTIFACT / CLAUDE_CHROME   claude 헤드리스에 Artifact 도구·Chrome 도구를 켬(1). 기본은 끔(0).
+#            도구 정의는 매 턴 맥락에 실린다 — Artifact 설명만 약 1.4만 토큰(2026-11-30 실측).
+#            run-jira-agent.sh 는 engine_artifact_auto 로 필요한 실행에만 CLAUDE_ARTIFACT=1 을 준다.
 #
 # 제공 함수:
 #   engine_name              현재 엔진명(소문자) 출력
+#   engine_artifact_auto <phase> <ci_fix> <repo_dir>...
+#            Artifact 도구가 필요한 실행이면 1, 아니면 0 출력(build 계열 · CI 수정 아님 · 대상 repo
+#            CLAUDE.md 가 claude.ai Artifact 게시를 요구할 때만)
 #   engine_available [eng]   해당(또는 현재) 엔진 CLI 가 PATH 에 있으면 0
 #   engine_run_text <prompt> 최종 텍스트만 stdout 으로(탐지 등 경량 용도)
 #   engine_exec <prompt> <log> <out>
@@ -27,6 +32,16 @@
 
 engine_name() { printf '%s' "${ENGINE:-claude}"; }
 
+engine_artifact_auto() {
+  local phase="$1" ci_fix="$2"; shift 2
+  [[ "${phase}" == "build" && -z "${ci_fix}" ]] || { printf 0; return; }
+  local d
+  for d in "$@"; do
+    grep -qs 'claude\.ai/artifact/' "${d}/CLAUDE.md" && { printf 1; return; }
+  done
+  printf 0
+}
+
 # 엔진별 실행 명령을 배열로 구성해 전역 _ENGINE_CMD 에 담는다(프롬프트는 호출부에서 append).
 # 모델 플래그까지 포함. 알 수 없는 엔진이면 1 반환.
 _engine_build_cmd() {
@@ -34,9 +49,9 @@ _engine_build_cmd() {
   _ENGINE_CMD=()
   case "${engine}" in
     claude)
-      # 헤드리스는 Artifact(sdk_default_off)·Chrome 도구가 기본으로 빠진다. 끄려면 각각 0.
-      _ENGINE_CMD=(env "CLAUDE_CODE_ARTIFACT=${CLAUDE_ARTIFACT:-1}" claude -p)
-      [[ "${CLAUDE_CHROME:-1}" != "0" ]] && _ENGINE_CMD+=(--chrome)
+      # 헤드리스는 Artifact(sdk_default_off)·Chrome 도구가 기본으로 빠진다. 켜려면 각각 1.
+      _ENGINE_CMD=(env "CLAUDE_CODE_ARTIFACT=${CLAUDE_ARTIFACT:-0}" claude -p)
+      [[ "${CLAUDE_CHROME:-0}" == "1" ]] && _ENGINE_CMD+=(--chrome)
       [[ -n "${model}" ]] && _ENGINE_CMD+=(--model "${model}")
       ;;
     codex)

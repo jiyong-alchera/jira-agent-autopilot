@@ -793,8 +793,8 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | 담당자 이름 | `ASSIGNEE_NAME` | `담당자` | 코멘트 멘션용 |
 | LLM 엔진 | `ENGINE` (설정 `engine`) | `claude` | plan/build/review/탐지에 쓰는 CLI 엔진: `claude`·`codex`·`gemini`. 프로젝트 `engine` 이 비면 전역 기본값(claude) 상속. **비-Claude 는 stream-json 미지원 → 상세 로그가 평문 폴백** |
 | 모델 | `MODEL` (설정 `model`) | (없음=엔진 기본) | 엔진에 넘길 모델명(엔진의 `--model`/`-m`). 예: Claude `opus`/`sonnet`, Codex `gpt-5-codex`, Gemini `gemini-2.5-pro`. 비우면 각 CLI 기본 모델 |
-| Claude Artifact 도구 | `CLAUDE_ARTIFACT` | `1` | claude 헤드리스(`-p`)는 Artifact 도구가 기본으로 꺼진다(CLI 2.1.322 실측). `lib-engine.sh` 가 `CLAUDE_CODE_ARTIFACT` 로 넘겨 켠다. `0` 이면 끔 |
-| Claude Chrome 도구 | `CLAUDE_CHROME` | `1` | claude 헤드리스는 `claudeInChromeDefaultEnabled` 와 관계없이 `--chrome` 을 줘야 Chrome 도구가 붙는다. `lib-engine.sh` 가 `--chrome` 을 붙인다. 사용자의 실제 Chrome 을 쓰므로 카드를 동시에 돌리면 탭이 섞일 수 있음. `0` 이면 끔 |
+| Claude Artifact 도구 | `CLAUDE_ARTIFACT` | 자동 | claude 헤드리스(`-p`)는 Artifact 도구가 기본으로 꺼진다(CLI 2.1.322 실측). 도구 설명만으로 매 턴 약 1.4만 토큰을 차지해(2026-11-30 실측: 첫 턴 4.8만 → 3.5만) **필요한 실행에만 켠다**: `run-jira-agent.sh` 가 `engine_artifact_auto` 로 build 계열(rework · 충돌 해소 포함, CI 수정 제외)이면서 대상 repo `CLAUDE.md` 에 `claude.ai/artifact/` 게시 주소가 있을 때만 `1`(지금은 aml-lite · physical-ai-agentsystem). plan · review · CI 수정은 끔. env 로 `1`/`0` 을 직접 주면 그 값을 따른다. 실행 로그에 `Artifact 도구: 켬/끔` 이 남는다 |
+| Claude Chrome 도구 | `CLAUDE_CHROME` | `0` | `1` 이면 `lib-engine.sh` 가 `--chrome` 을 붙인다(헤드리스는 `claudeInChromeDefaultEnabled` 와 관계없이 이 플래그가 있어야 붙는다). 최근 7일 엔진 실행 927회 중 Chrome 도구를 쓴 실행이 0회라 기본 끔(도구 정의 약 2천 토큰/턴). 사용자의 실제 Chrome 을 쓰므로 카드를 동시에 돌리면 탭이 섞일 수 있음 |
 | 트리거 방식 | `TRIGGER_MODE` | `label` | `label`(권장) 또는 `text`(레거시) |
 | 트리거 라벨 | `TRIGGER_LABEL` | `claude-work` | label 모드에서 자동화 대상 표시 라벨 |
 | 트리거 텍스트 | `TRIGGER_TEXT` | `claude-work` | text 모드(레거시)에서 대상 표시 키워드 |
@@ -1092,6 +1092,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ slack-socket.js          # Slack 버튼 클릭 수신(Socket Mode) → 대시보드 API 실행
    ├─ test/lib.test.js         # 단위 테스트 (node:test) — `npm test`
    ├─ test/retention.test.js   # 오래된 작업 정리(보관 기간) 판단 회귀 테스트 — 무엇을 지우고 남기는지
+   ├─ test/engine-tools.test.js    # 엔진 도구 켜기(Artifact 는 게시 규칙 있는 build 만 · Chrome 기본 끔)
    ├─ test/render-usage.test.js    # 렌더러가 실행별 토큰 사용량을 로그 · usage.jsonl 에 남기는지
    ├─ test/approval-head.test.js   # 승인 마커가 지금 PR head 에 대한 것인지(lib.approvalOf)·GitHub 일시 오류 판정 회귀 테스트
    ├─ test/review-loop.test.js # run-review-loop.sh 회귀 테스트 (하위 스크립트·gh 스텁, 네트워크 불필요)
