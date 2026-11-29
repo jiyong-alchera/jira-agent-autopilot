@@ -1242,3 +1242,23 @@ test("isBehindMergeError: GitHub 의 '최신 아님' 병합 거부만 알아본�
   assert.equal(lib.isBehindMergeError(""), false);
   assert.ok(lib.BEHIND_UPDATE_MAX >= 1);
 });
+
+test("runEpicSlots: 대기에서 깨는 카드도 동시 실행 수를 넘기지 않는다", async () => {
+  let running = 0, peak = 0;
+  const f = parkEpic([
+    { key: "C-1", park: (n) => (n === 1 ? { kind: "wait", until: 1050, wakeOnUpdate: false } : null) },
+    { key: "C-2", park: (n) => (n === 1 ? { kind: "wait", until: 1050, wakeOnUpdate: false } : null) },
+    { key: "C-3" }, { key: "C-4" }, { key: "C-5" },
+  ], { cap: 2 });
+  const run = f.h.runTask;
+  f.h.runTask = async (t, step) => {
+    if (t.key === "C-3") f.clock.t += 100;   // 두 대기 카드가 자리가 꽉 찬 동안 함께 깰 시각이 된다
+    running += 1; peak = Math.max(peak, running);
+    try { return await run(t, step); } finally { running -= 1; }
+  };
+  const r = await lib.runEpicSlots(f.h);
+  assert.equal(r.outcome, "done");
+  assert.equal(r.doneCount, 5);
+  assert.equal(peak, 2, `동시 실행 최대 ${peak}`);
+  assert.ok(f.events.includes("wake C-1 time") && f.events.includes("wake C-2 time"));
+});

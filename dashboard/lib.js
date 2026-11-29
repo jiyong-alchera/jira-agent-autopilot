@@ -715,7 +715,8 @@ async function runEpicSlots(h) {
   const parkCount = new Map();
   const now = () => (h.now ? h.now() : Date.now());
   const parkMax = clampParkMax(h.parkMax);
-  let doneCount = 0, stopping = false, wake = null;
+  // settled: 루프가 대기에 들어가기 전에 끝난 카드가 있었다는 표시 — 그 깨움을 잃으면 pollMs 0 에서 영영 멈춘다.
+  let doneCount = 0, stopping = false, wake = null, settled = false;
   const pollMs = h.pollMs == null ? 60000 : h.pollMs;
   const settle = (r) => {
     active.delete(r.key);
@@ -725,12 +726,12 @@ async function runEpicSlots(h) {
       parkCount.set(r.key, count);
       parked.set(r.key, { r, since: now(), until: r.park.until, wakeOnUpdate: !!r.park.wakeOnUpdate });
       if (h.onPark) h.onPark(r, { count, active: [...active.keys()] });
-      if (wake) { const w = wake; wake = null; w(); }
+      if (wake) { const w = wake; wake = null; w(); } else settled = true;
       return;
     } else if (!r.ok) failures.push(r.park ? { ...r, reason: `${r.reason} (대기 후 재시도 ${parkMax}회를 넘김)`, park: undefined } : r);
     else doneCount += 1;
     if (h.onEnd) h.onEnd(r, { active: [...active.keys()], doneCount });
-    if (wake) { const w = wake; wake = null; w(); }
+    if (wake) { const w = wake; wake = null; w(); } else settled = true;
   };
   const unpark = (key, why) => {
     const p = parked.get(key);
@@ -751,8 +752,12 @@ async function runEpicSlots(h) {
   };
   for (;;) {
     if (h.stopRequested && h.stopRequested()) stopping = true;
+    // 대기에서 깨는 카드도 동시 실행 수 안에서만 띄운다 — 빈 자리가 없으면 다음 자리가 날 때 먼저 띄운다
+    // (아래 새 카드 고르기보다 앞서므로 오래 기다린 카드가 자리를 먼저 얻는다).
     if (!stopping) {
-      for (const [key, p] of [...parked]) if (now() >= p.until) unpark(key, "time");
+      const capNow = Math.max(1, h.capacity ? h.capacity() : 1);
+      const due = [...parked].filter(([, p]) => now() >= p.until).sort((a, b) => a[1].until - b[1].until);
+      for (const [key] of due) { if (active.size >= capNow) break; unpark(key, "time"); }
     }
     if (!stopping && (failures.length || parked.size) && h.takeRetries) {
       for (const req of h.takeRetries() || []) {
@@ -804,10 +809,12 @@ async function runEpicSlots(h) {
       if (parked.size) {   // 대기 카드만 남음 — 가장 이른 시각까지(또는 폴링 주기마다 카드 활동 확인) 잔다
         const soonest = Math.min(...[...parked.values()].map((p) => p.until)) - now();
         const ms = Math.max(1, Math.min(soonest, pollMs > 0 ? pollMs : 20));
+        if (settled) { settled = false; continue; }
         await new Promise((r) => { wake = r; setTimeout(() => { if (wake === r) { wake = null; r(); } }, ms); });
       }
       continue;
     }
+    if (settled) { settled = false; continue; }
     await new Promise((r) => { wake = r; if (pollMs > 0) setTimeout(() => { if (wake === r) { wake = null; r(); } }, pollMs); });
   }
 }
