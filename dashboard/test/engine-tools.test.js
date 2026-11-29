@@ -32,3 +32,14 @@ test("_engine_build_cmd: Artifact · Chrome 도구는 기본으로 끄고 1 일 
   assert.equal(sh(`_engine_build_cmd; echo "\${_ENGINE_CMD[*]}"`, { CLAUDE_ARTIFACT: "1", CLAUDE_CHROME: "1" }), "env CLAUDE_CODE_ARTIFACT=1 claude -p --chrome");
   assert.equal(sh(`_engine_build_cmd; echo "\${_ENGINE_CMD[*]}"`, { CLAUDE_CHROME: "0", MODEL: "claude-sonnet-5-5" }), "env CLAUDE_CODE_ARTIFACT=0 claude -p --model claude-sonnet-5-5");
 });
+
+test("engine_phase_model: plan · CI 수정 · 충돌 해소는 Sonnet, build · rework 는 MODEL 그대로", () => {
+  const env = { MODEL: "claude-opus-5-5" };
+  assert.equal(sh(`engine_phase_model plan`, env), "claude-sonnet-5-5");
+  assert.equal(sh(`engine_phase_model ci`, env), "claude-sonnet-5-5");
+  assert.equal(sh(`engine_phase_model conflict`, env), "claude-sonnet-5-5");
+  assert.equal(sh(`engine_phase_model build`, env), "claude-opus-5-5");
+  assert.equal(sh(`engine_phase_model build`), "", "MODEL 이 없으면 엔진 기본값");
+  assert.equal(sh(`engine_phase_model plan`, { ...env, MODEL_PLAN: "claude-haiku-5-5" }), "claude-haiku-5-5");
+  assert.equal(sh(`engine_phase_model ci`, { ...env, MODEL_CI: "" }), "claude-opus-5-5", "빈 값이면 MODEL 로 되돌린다");
+});

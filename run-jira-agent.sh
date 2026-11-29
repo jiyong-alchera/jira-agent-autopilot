@@ -565,6 +565,11 @@ set +e
 # Artifact 도구는 정의만으로 매 턴 약 1.4만 토큰 — 대상 repo 규칙이 게시를 요구하는 build 계열에만 켠다(env 로 직접 주면 그 값).
 [[ -z "${CLAUDE_ARTIFACT:-}" ]] && CLAUDE_ARTIFACT="$(engine_artifact_auto "${PHASE}" "${CI_FIX:-}" ${REPO_DIRS[@]+"${REPO_DIRS[@]}"})"
 export CLAUDE_ARTIFACT
+if [[ "$(engine_name)" == "claude" ]]; then
+  if [[ -n "${CI_FIX:-}" ]]; then RUN_KIND=ci; elif [[ -n "${RESOLVE_CONFLICT:-}" ]]; then RUN_KIND=conflict; else RUN_KIND="${PHASE}"; fi
+  MODEL="$(engine_phase_model "${RUN_KIND}")"
+  echo ">> [${ISSUE_KEY}] 모델: ${MODEL:-엔진 기본값} (${RUN_KIND})"
+fi
 echo ">> [${ISSUE_KEY}] Artifact 도구: $([[ "${CLAUDE_ARTIFACT}" == "1" ]] && echo 켬 || echo 끔)"
 engine_exec "${PROMPT}" "${CLAUDE_LOG}" "${CLAUDE_OUT}"
 [[ "${ENGINE_STATUS}" -eq 0 ]]; CLAUDE_OK=$?

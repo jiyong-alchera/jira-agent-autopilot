@@ -16,6 +16,9 @@
 #
 # 제공 함수:
 #   engine_name              현재 엔진명(소문자) 출력
+#   engine_phase_model <kind>  plan | ci | conflict | build → 그 단계에 쓸 claude 모델(비면 MODEL 그대로)
+#            MODEL_PLAN · MODEL_CI · MODEL_CONFLICT 로 바꾼다(빈 값이면 MODEL). 기본은 Sonnet 5.5 —
+#            짧고 판단이 단순한 단계라 build · rework · review(자동 병합 관문)만 MODEL(기본 Opus)로 둔다.
 #   engine_artifact_auto <phase> <ci_fix> <repo_dir>...
 #            Artifact 도구가 필요한 실행이면 1, 아니면 0 출력(build 계열 · CI 수정 아님 · 대상 repo
 #            CLAUDE.md 가 claude.ai Artifact 게시를 요구할 때만)
@@ -31,6 +34,17 @@
 : "${SELF_DIR:=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 
 engine_name() { printf '%s' "${ENGINE:-claude}"; }
+
+ENGINE_LIGHT_MODEL_DEFAULT="claude-sonnet-5-5"
+engine_phase_model() {
+  local m=""
+  case "$1" in
+    plan)     m="${MODEL_PLAN-${ENGINE_LIGHT_MODEL_DEFAULT}}" ;;
+    ci)       m="${MODEL_CI-${ENGINE_LIGHT_MODEL_DEFAULT}}" ;;
+    conflict) m="${MODEL_CONFLICT-${ENGINE_LIGHT_MODEL_DEFAULT}}" ;;
+  esac
+  printf '%s' "${m:-${MODEL:-}}"
+}
 
 engine_artifact_auto() {
   local phase="$1" ci_fix="$2"; shift 2
