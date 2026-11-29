@@ -1223,3 +1223,22 @@ test("epicDigest: 멈춘 에픽·멈춘 카드·사람 작업 대기만 모으�
   assert.doesNotMatch(d.text, /E-3|E-2|P-1/);
   assert.equal(lib.epicDigest([runs[2]]).text, "");
 });
+
+test("isBehind: 충돌 없이 base 만 앞선 PR 만 골라낸다", () => {
+  assert.equal(lib.isBehind({ mergeable: "MERGEABLE", mergeState: "BEHIND" }), true);
+  assert.equal(lib.isBehind({ mergeable: "CONFLICTING", mergeState: "BEHIND" }), false);
+  assert.equal(lib.isBehind({ mergeable: "MERGEABLE", mergeState: "BLOCKED" }), false);
+  assert.equal(lib.isBehind({ mergeable: "MERGEABLE" }), false);
+  const prs = [{ number: 1, mergeable: "MERGEABLE", mergeState: "behind" }, { number: 2, mergeable: "MERGEABLE", mergeState: "CLEAN" }];
+  assert.deepEqual(lib.behindPRs(prs).map((p) => p.number), [1]);
+  assert.deepEqual(lib.behindPRs(null), []);
+});
+
+test("isBehindMergeError: GitHub 의 '최신 아님' 병합 거부만 알아본다", () => {
+  assert.equal(lib.isBehindMergeError("X Pull request AlcheraInc/x#23 is not mergeable: the head branch is not up to date with the base branch."), true);
+  assert.equal(lib.isBehindMergeError("Head branch is out-of-date"), true);
+  assert.equal(lib.isBehindMergeError("branch is out-of-date"), true);
+  assert.equal(lib.isBehindMergeError("At least 1 approving review is required"), false);
+  assert.equal(lib.isBehindMergeError(""), false);
+  assert.ok(lib.BEHIND_UPDATE_MAX >= 1);
+});

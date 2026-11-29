@@ -353,7 +353,7 @@ Sentry 가 잡은 에러를 **「Sentry 작동 업무 처리」 에픽의 하위
 | `build` | `REVIEW_LOOP_AFTER=1 run-jira-agent.sh <KEY> build` — 개발·PR 생성 후 **[승인까지 리뷰 루프](#43c-run-review-loopsh-승인까지-반복-루프--대시보드-승인까지-루프)** 가 이어서 실행 | 중단 |
 | `ci` | 열린 PR 의 **CI(체크)가 초록이 될 때까지** '원인 파악 → 수정/재실행 → 재검증' 을 반복(기본 5회, `EPIC_CI_LOOP_MAX`) — [4.3e](#43e-ci-단계-ci-실패-자동-수정) | 상한을 다 써도 빨간색이면 중단 |
 | `approve` | 카드의 **열린 봇 PR 전부**에 승인 마커(`CLAUDE-REVIEW-APPROVED`)가 있는지 확인. **[이어서 진행]으로 이 단계나 `ci` 에서 재개하면**(`lib.reviewOnResume`) 미승인 PR 마다 `run-review-loop.sh`(반영 → 재리뷰, 최대 `REVIEW_LOOP_MAX`회)를 **한 번** 다시 태운 뒤 확인한다(`lib.approveReviewTargets`) | 미승인 PR 이 남으면 중단 |
-| `await-merge` | **사용자가 그 카드의 PR 을 모두 병합할 때까지 대기.** `EPIC_MERGE_POLL`(기본 60초)마다 `/api/cards/sync-merged` 를 호출해 외부 병합 감지를 앞당긴 뒤 카드가 완료됐는지 확인. **자동 병합**이 켜져 있으면 조건 충족 시 대신 병합. **base 충돌**이 나면 알림 후(버튼 포함) **자동 충돌 해소**가 켜져 있으면 대기 시간 뒤 `rebase 해소 → 재푸시 → 승인 무효화 → 재리뷰`. 대기 중 **CI 가 깨지면**(`lib.ciFixTargets` — 충돌 PR 제외) `ci` 단계와 같은 CI 수정 루프(수정 → 승인 무효화 → 재리뷰)를 즉시 다시 태운다. **승인 뒤 새 커밋**이 보이면(`staleApproval`) 승인 무효화 → 재리뷰 | 자동 병합 실패 · 충돌 해소 실패 · CI 수정 상한 소진 · 새 커밋 재리뷰 실패 시 중단 |
+| `await-merge` | **사용자가 그 카드의 PR 을 모두 병합할 때까지 대기.** `EPIC_MERGE_POLL`(기본 60초)마다 `/api/cards/sync-merged` 를 호출해 외부 병합 감지를 앞당긴 뒤 카드가 완료됐는지 확인. **자동 병합**이 켜져 있으면 조건 충족 시 대신 병합. **base 충돌**이 나면 알림 후(버튼 포함) **자동 충돌 해소**가 켜져 있으면 대기 시간 뒤 `rebase 해소 → 재푸시 → 승인 무효화 → 재리뷰`. 대기 중 **CI 가 깨지면**(`lib.ciFixTargets` — 충돌 PR 제외) `ci` 단계와 같은 CI 수정 루프(수정 → 승인 무효화 → 재리뷰)를 즉시 다시 태운다. **승인 뒤 새 커밋**이 보이면(`staleApproval`) 승인 무효화 → 재리뷰. 병합 직전 **base 보다 뒤처진 PR** 은 base 위로 rebase 한 뒤 재리뷰 · CI 를 거쳐 병합 | 자동 병합 실패 · 충돌 해소 실패 · CI 수정 상한 소진 · 새 커밋 재리뷰 실패 시 중단 |
 
 - **이미 진행된 카드는 건너뛴다**: 시작 단계는 카드의 라벨/상태로 판정한다(`lib.epicTaskStep`) —
   `claude-pr` 있으면 `ci`, `claude-answered` 있으면 `build`, `claude-planned` 만 있으면 `adopt` …
@@ -467,6 +467,12 @@ Sentry 가 잡은 에러를 **「Sentry 작동 업무 처리」 에픽의 하위
   - **한 번만 시도**한다. 실패하면(충돌·권한 등) 사유와 함께 `paused` 로 중단하고 알린다(무한 재시도로 PR 을 계속 두드리지 않음).
   - 옵션은 `.state/<EPIC>.epic.opts.json` 에 저장되고 러너가 **폴링마다 다시 읽으므로 실행 중에 켜고 꺼도 즉시 반영**된다.
     재개(`/run/resume`)도 저장된 설정을 그대로 이어간다.
+- **base 따라잡기(충돌 없이 뒤처진 PR)**: 'base 최신 필수' 보호 규칙이 켜진 저장소는 충돌이 없어도 base 보다 뒤처진
+  PR(`mergeStateStatus=BEHIND`, `lib.isBehind`)의 병합을 거부한다. 같은 에픽의 형제 PR 이 먼저 병합되면 흔히 생긴다.
+  러너는 **자동 병합 직전**에 뒤처진 PR 이 있으면, 또는 병합이 `head branch is not up to date` 로 거부되면(`lib.isBehindMergeError`)
+  GitHub `update-branch`(rebase)로 그 PR 을 base 위로 올리고 `🔄` 알림을 보낸다. 새 커밋이 생기므로 다음 폴링에서
+  **승인 무효화 → 재리뷰 → CI** 를 다시 거친 뒤 병합한다. 한 카드의 병합 대기에서 최대 `BEHIND_UPDATE_MAX`(3)회까지 하고,
+  넘기거나 update-branch 가 실패하면 예전처럼 '자동 병합 실패' 로 멈춘다.
 - **base 충돌 자동 해소(선택, 기본 꺼짐)**: 병합 대기 중 base 가 움직여 **충돌**(`mergeable=CONFLICTING`)난 PR 은
   병합도 리뷰도 더 나아가지 못한다. 러너가 이를 감지해 **버튼이 달린 알림을 1회** 보내고,
   옵션이 켜져 있으면 **대기 시간**(기본 15분, 1~1440) 뒤 대신 해소한다.

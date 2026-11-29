@@ -450,7 +450,7 @@ async function cardOpenPRs(key) {
   for (const r of epicRepos) {
     const or = ownerRepo(r.url);
     const list = await ghJsonStrict(["pr", "list", "--repo", or, "--search", key, "--state", "open",
-      "--json", "number,url,title,headRefName,headRefOid,baseRefName,isDraft,statusCheckRollup,mergeable"]);
+      "--json", "number,url,title,headRefName,headRefOid,baseRefName,isDraft,statusCheckRollup,mergeable,mergeStateStatus"]);
     for (const p of (list || [])) {
       if (p.isDraft) continue;
       // --search 는 PR 본문까지 훑어 형제 카드의 PR 까지 잡는다 → 브랜치/제목으로 이 카드 것만 남긴다.
@@ -467,7 +467,7 @@ async function cardOpenPRs(key) {
       const base = await applyBaseline(or, p.baseRefName || "", p.headRefName || "", ci, ciFailed);
       prs.push({
         owner: or, number: p.number, url: p.url, sha: p.headRefOid || "", approved, staleApproval: staleIds.length > 0,
-        mergeable: p.mergeable || "UNKNOWN",
+        mergeable: p.mergeable || "UNKNOWN", mergeState: p.mergeStateStatus || "",
         ci: base.state, ciFailed: base.state === "pass" ? [] : ciFailed, ciPreexisting: base.preexisting,
       });
     }
@@ -490,6 +490,15 @@ async function mergeViaDashboard(key, force) {
     if (!j || !j.ok) return { ok: false, message: (j && (j.message || (j.errors || [])[0])) || `HTTP ${r.status}` };
     return { ok: true, merged: j.merged || 0, doneStatus: j.doneStatus || "", errors: j.errors || [] };
   } catch (e) { return { ok: false, message: String((e && e.message) || e) }; }
+}
+
+// base 가 앞선 PR 을 base 위로 rebase 한다(GitHub update-branch). 충돌이 없을 때만 GitHub 가 받아 준다.
+// 새 커밋이 생기므로 기존 승인은 무효가 되고, 다음 폴링에서 재리뷰 · CI 를 다시 거친다.
+function ghUpdateBranch(or, number) {
+  return new Promise((resolve) => {
+    execFile("gh", ["api", "-X", "PUT", `repos/${or}/pulls/${number}/update-branch`, "-f", "update_method=rebase"], { env: BASE_ENV },
+      (err, _o, stderr) => resolve(err ? String(stderr || err.message).trim().slice(0, 200) : ""));
+  });
 }
 
 // ----- 단계 구현 -----
@@ -794,6 +803,20 @@ async function stepAwaitMerge(task) {
   let entryNotified = false, entryNote = "";
   let autoMergeTried = false, readyNotified = false;
   let conflictSince = null, conflictNotified = false;   // 충돌을 처음 본 시각(대기 시간의 기준) · 알림 1회 제한
+  let behindUpdates = 0;
+  // 뒤처진 PR 을 base 위로 올린다. 올린 게 하나라도 있으면 true — 호출한 쪽은 다음 폴링에서 재리뷰 · CI 를 기다린다.
+  const catchUpBase = async (prs, why) => {
+    if (behindUpdates >= lib.BEHIND_UPDATE_MAX) return false;
+    behindUpdates += 1;
+    let updated = 0;
+    for (const pr of prs) {
+      const err = await ghUpdateBranch(pr.owner, pr.number);
+      if (err) log(`${task.key} ${pr.owner}#${pr.number} base 따라잡기 실패: ${err}`);
+      else { updated += 1; log(`${task.key} ${pr.owner}#${pr.number} ${why} → base 위로 rebase (${behindUpdates}/${lib.BEHIND_UPDATE_MAX})`); }
+    }
+    if (updated) await slack(`🔄 [${EPIC_KEY}] ${task.key} — ${why}라 PR 을 최신 base 위로 올렸습니다. 재리뷰 · CI 통과 뒤 다시 병합합니다.`);
+    return updated > 0;
+  };
   for (;;) {
     if (stopRequested()) return { ok: false, stop: true };
     const dash = process.env.DASHBOARD_URL;
@@ -915,6 +938,15 @@ async function stepAwaitMerge(task) {
       conflictAt: cd.dueMs ? new Date(cd.dueMs).toISOString().replace(/\.\d{3}Z$/, "Z") : null,
       conflictPRs: conflicts.map((p) => `${p.owner}#${p.number}`),
     });
+    // 병합 직전에 base 가 앞서 있으면 먼저 따라잡는다 — 'base 최신 필수' 저장소는 그대로 두면 병합이 거부된다.
+    if (d.merge && !autoMergeTried) {
+      const behind = lib.behindPRs(openPRs);
+      if (behind.length && await catchUpBase(behind, "base 가 앞서 있어")) {
+        readyNotified = false;
+        await sleep(MERGE_POLL_MS);
+        continue;
+      }
+    }
     if (d.merge && !autoMergeTried) {
       autoMergeTried = true;   // 한 번만 시도 — 실패하면 사람이 봐야 한다(무한 재시도로 PR 을 계속 두드리지 않는다)
       log(`${task.key} 승인 상태로 ${opts.autoMergeAfterMin}분 경과 → 자동 병합 시도 (PR ${openPRs.length}건)`);
@@ -926,6 +958,12 @@ async function stepAwaitMerge(task) {
         continue;   // 다음 폴링에서 카드 완료를 확인하고 다음 태스크로
       }
       log(`${task.key} 자동 병합 실패: ${r.message}`);
+      // 조회 시점엔 BEHIND 가 아니었어도(그 사이 형제 PR 병합) GitHub 가 '최신 아님' 으로 거부하면 따라잡고 다시 시도한다.
+      if (lib.isBehindMergeError(r.message) && await catchUpBase(openPRs, "병합 시점에 base 가 앞서 있어")) {
+        autoMergeTried = false; readyNotified = false;
+        await sleep(MERGE_POLL_MS);
+        continue;
+      }
       return { ok: false, reason: `자동 병합 실패 — ${r.message}. PR 상태(충돌·권한)를 확인한 뒤 직접 병합하거나 [이어서 진행] 하세요.` };
     }
     await sleep(MERGE_POLL_MS);
