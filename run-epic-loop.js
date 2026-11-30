@@ -583,6 +583,34 @@ async function reReviewStale(task, pr) {
   if (code !== 0) return { ok: false, reason: `${tag} 새 커밋 재리뷰 실패 (exit ${code})` };
   return { ok: true };
 }
+// 이 카드의 리뷰 승인 루프(run-review-loop.sh)가 살아 있는지. 락만 남고 pid 가 죽었으면(재부팅 등) 락을 치운다 —
+// 남겨 두면 다음 리뷰 루프가 'lock' 으로 곧장 건너뛴다.
+function reviewLoopAlive(key) {
+  const lockDir = path.join(STATE_DIR, `${key}.reviewloop.lock`);
+  let st; try { st = fs.statSync(lockDir); } catch { return false; }
+  let pid = 0; try { pid = parseInt(fs.readFileSync(`${lockDir}.pid`, "utf8").trim(), 10) || 0; } catch {}
+  if (!pid) return Date.now() - st.mtimeMs < 60000;   // 락을 막 잡고 pid 를 쓰기 전일 수 있다
+  try { process.kill(pid, 0); return true; } catch (e) { if (e.code === "EPERM") return true; }
+  try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch {}
+  for (const f of [`${lockDir}.pid`, `${lockDir}.phase`, path.join(STATE_DIR, `${key}.reviewloop.json`), path.join(STATE_DIR, `${key}.reviewloop.stop`)]) {
+    try { fs.unlinkSync(f); } catch {}
+  }
+  log(`${key} 죽은 리뷰 루프 락 정리 (pid ${pid})`);
+  return false;
+}
+// 승인이 아예 없는 PR 을 리뷰부터 다시 태운다. 반영할 의견이 남아 있으면 리뷰 루프 2회차부터 반영한다.
+async function reviewUnapproved(task, pr, n) {
+  const tag = `${pr.owner}#${pr.number}`;
+  log(`${task.key} ${tag} 병합 대기 중 승인 없음 · 리뷰 루프 없음 → 리뷰부터 다시 (${n}/${lib.UNREVIEWED_REVIEW_MAX})`);
+  await slack(`🔁 [${EPIC_KEY}] ${task.key} — 승인이 없는 채로 병합 대기 중이라 다시 리뷰합니다 · ${tag}`);
+  const re = await taskEnv(task.key);
+  re.REVIEW_FIRST = "1";
+  re.REVIEW_LOOP_MAX = String(lib.clampReviewLoopMax(process.env.REVIEW_LOOP_MAX, cfg));
+  const { code } = await runScript("run-review-loop.sh", [task.key, pr.owner, String(pr.number)], re);
+  if (stopRequested()) return { ok: false, stop: true };
+  if (code !== 0) return { ok: false, reason: `${tag} 승인 없는 PR 재리뷰 실패 (exit ${code})` };
+  return { ok: true };
+}
 // [이어서 진행]으로 ci·approve 에서 재개한 카드 — approve 에서 한 번만 리뷰 루프를 다시 태운다(runTask 시작 시 채움).
 const REVIEW_ON_RESUME = new Set();
 async function stepApprove(task) {
@@ -804,6 +832,7 @@ async function stepAwaitMerge(task) {
   let autoMergeTried = false, readyNotified = false;
   let conflictSince = null, conflictNotified = false;   // 충돌을 처음 본 시각(대기 시간의 기준) · 알림 1회 제한
   let behindUpdates = 0;
+  let unreviewedRuns = 0, unreviewedNotified = false;
   // 뒤처진 PR 을 base 위로 올린다. 올린 게 하나라도 있으면 true — 호출한 쪽은 다음 폴링에서 재리뷰 · CI 를 기다린다.
   const catchUpBase = async (prs, why) => {
     if (behindUpdates >= lib.BEHIND_UPDATE_MAX) return false;
@@ -911,6 +940,26 @@ async function stepAwaitMerge(task) {
       }
       readyNotified = false;
       continue;
+    }
+
+    // 승인이 아예 없는데 리뷰 루프도 없다 → 끊긴 재리뷰를 다시 태운다. 루프가 돌고 있으면 그 결과를 기다린다.
+    const unreviewed = prsErr ? [] : lib.unreviewedPRs(openPRs);
+    if (unreviewed.length && !reviewLoopAlive(task.key)) {
+      if (unreviewedRuns < lib.UNREVIEWED_REVIEW_MAX) {
+        unreviewedRuns += 1;
+        for (const pr of unreviewed) {
+          const r = await reviewUnapproved(task, pr, unreviewedRuns);
+          if (!r.ok) return r;
+        }
+        readyNotified = false;
+        continue;
+      }
+      if (!unreviewedNotified) {
+        unreviewedNotified = true;
+        const tags = unreviewed.map((p) => `${p.owner}#${p.number}`).join(", ");
+        log(`${task.key} 재리뷰 ${lib.UNREVIEWED_REVIEW_MAX}번 뒤에도 승인 없음 (${tags}) → 사람 확인 대기`);
+        await slack(`⚠️ [${EPIC_KEY}] ${task.key} — 다시 리뷰했지만 승인이 나지 않았습니다 (${tags}). PR 을 확인해 주세요.`, [{ url: unreviewed[0].url, label: "🔗 PR 열기" }, ...epicBtn("epic-stop")]);
+      }
     }
 
     // 승인 + CI 통과가 되는 순간 병합 버튼을 1회 보낸다. 리뷰 루프의 승인 알림은 승인 시점에

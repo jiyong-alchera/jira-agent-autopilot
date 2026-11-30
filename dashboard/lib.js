@@ -1258,6 +1258,11 @@ const behindPRs = (openPRs) => (openPRs || []).filter(isBehind);
 const isBehindMergeError = (msg) => /not up to date with the base branch|branch is out-of-date|head branch is not up to date/i.test(String(msg || ""));
 // 한 카드의 병합 대기에서 base 따라잡기를 몇 번까지 할지 — base 가 계속 움직이면 사람이 봐야 한다.
 const BEHIND_UPDATE_MAX = 3;
+// 병합 대기 중 승인 표시가 아예 없는 PR. 충돌 해소·CI 수정으로 승인이 무효화된 뒤 재리뷰 루프가
+// (재부팅·중지로) 끊기면 이렇게 남는데, 충돌·CI 실패·낡은 승인과 달리 리뷰를 다시 태울 경로가 없었다.
+const isUnreviewed = (p) => !!p && !p.approved && !p.staleApproval && !isConflicting(p) && p.ci !== "fail";
+const unreviewedPRs = (openPRs) => (openPRs || []).filter(isUnreviewed);
+const UNREVIEWED_REVIEW_MAX = 2;
 // 자동 충돌 해소 판정 — 켜져 있고, 충돌을 처음 본 시각부터 대기 시간을 넘겼을 때만.
 function shouldAutoResolveConflict(opts, conflictSince, now) {
   if (!opts || !opts.autoResolveConflict) return { resolve: false, reason: "off" };
@@ -1563,7 +1568,7 @@ module.exports = {
   EPIC_HIERARCHY_LEVEL, EPIC_LABEL_FALLBACK, topLevelIssueTypes, epicSearchJql, epicTypeLabel,
   EPIC_AUTO_MERGE_MIN_DEFAULT, EPIC_AUTO_MERGE_MIN_LIMIT, clampAutoMergeMin, shouldAutoMerge, mergeReadyState, isMergeReady, awaitMergeEntryNotice, ciFixTargets,
   EPIC_CONFLICT_MIN_DEFAULT, EPIC_CONFLICT_MIN_LIMIT, clampConflictMin, isConflicting, conflictingPRs, shouldAutoResolveConflict,
-  isBehind, behindPRs, isBehindMergeError, BEHIND_UPDATE_MAX,
+  isBehind, behindPRs, isBehindMergeError, BEHIND_UPDATE_MAX, unreviewedPRs, UNREVIEWED_REVIEW_MAX,
   REVIEW_SUPERSEDED_CI, REVIEW_SUPERSEDED_CONFLICT, REVIEW_SUPERSEDED_STALE, supersededBody,
   parseParkMarker, parkFromOutput, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
   parseAgentRequests, FOLLOWUP_MAX_PER_CARD, epicDigest,

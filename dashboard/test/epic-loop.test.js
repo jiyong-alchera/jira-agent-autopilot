@@ -1243,6 +1243,20 @@ test("isBehindMergeError: GitHub 의 '최신 아님' 병합 거부만 알아본�
   assert.ok(lib.BEHIND_UPDATE_MAX >= 1);
 });
 
+test("unreviewedPRs: 승인이 아예 없는 PR 만 고르고, 충돌 · CI 실패 · 낡은 승인은 각자 경로에 맡긴다", () => {
+  const prs = [
+    { number: 1, approved: true, ci: "pass", mergeable: "MERGEABLE" },
+    { number: 2, approved: false, ci: "pass", mergeable: "MERGEABLE" },
+    { number: 3, approved: false, ci: "pending", mergeable: "MERGEABLE" },
+    { number: 4, approved: false, ci: "pass", mergeable: "CONFLICTING" },
+    { number: 5, approved: false, ci: "fail", mergeable: "MERGEABLE" },
+    { number: 6, approved: false, staleApproval: true, ci: "pass", mergeable: "MERGEABLE" },
+  ];
+  assert.deepEqual(lib.unreviewedPRs(prs).map((p) => p.number), [2, 3]);
+  assert.deepEqual(lib.unreviewedPRs(null), []);
+  assert.ok(lib.UNREVIEWED_REVIEW_MAX >= 1);
+});
+
 test("runEpicSlots: 대기에서 깨는 카드도 동시 실행 수를 넘기지 않는다", async () => {
   let running = 0, peak = 0;
   const f = parkEpic([
