@@ -784,6 +784,7 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | env 복사 대상 | `ENV_DEST_REL` | (없음=루프 루트) | repo 내 복사 대상 상대경로(예: `src/main/resources/application-private.properties`) |
 | clone 베이스 | `CLONE_BASE` | `<WORK_DIR>/repos` | clone 들이 모이는 폴더 |
 | 기록 보관 기간 | (설정 `retentionDays`) | `30` | 마지막 활동 후 이 일수가 지난 카드는 `.state` 산출물을 지우고 `<KEY>.summary.md` 만 남긴다. `loop-*.log` 도 이보다 오래된 줄을 잘라낸다. `0`=끔. clone 베이스를 공유하는 프로젝트는 가장 긴 값(하나라도 0 이면 끔) |
+| Docker 자원 별칭 접두사 | (설정 `dockerNameAliases`) | (없음) | 카드 키 대신 다른 접두사로 이름 붙는 카드 Docker 자원(쉼표 구분, 예: `pai-pg` → `pai-pg-636` 을 PHYS-636 것으로 본다). 그 프로젝트 카드에만 적용 |
 | 임시 폴더 정리 접두사 | (설정 `tmpCleanPrefixes`) | (없음=끔) | `$TMPDIR` 에서 지울 항목 이름 접두사(쉼표 구분, 예: `aml-`). 3글자 미만이거나 `/`·`.` 가 든 값은 무시. 모든 프로젝트 값을 합쳐 쓴다 |
 | 임시 항목 보관 | (설정 `tmpRetentionHours`) | `24` | 위 항목을 마지막 수정 후 이 시간이 지나면 삭제. 프로젝트 중 가장 긴 값 |
 | clone 사본 보관 | (설정 `cloneRetentionDays`) | `7` | 완료(병합·에픽 태스크 완료) 후 이 일수가 지난 카드의 clone 사본(`<repo>-<KEY>`)을 지운다. 완료 기록이 없는 사본은 `retentionDays` 뒤에 지운다. `0`=끔 |
@@ -969,6 +970,9 @@ tail -f loop-plan.log loop-build.log
   - **로그**: `loop-*.log` 에서 `retentionDays` 보다 오래된 `[YYYY-MM-DD HH:MM:SS]` 줄과 거기 딸린 줄을 잘라낸다. 루프가 `>>` 로 붙여 쓰는 중이라 파일을 바꿔치기하지 않고 같은 파일에 다시 쓴 뒤 truncate 한다.
   - **임시 폴더(`$TMPDIR`)**: 설정 `tmpCleanPrefixes` 로 시작하고 `tmpRetentionHours`(기본 24)보다 오래된 항목을 지운다(`lib.tmpCleanPlan`). 지우기 전에 `ps` 명령줄을 읽어 **지금 돌고 있는 프로세스가 경로를 쓰는 항목은 남긴다**(`lib.tmpHeldNames` — 검사용 PostgreSQL `-D <tmp>/aml-pgtest-…` 등). `ps` 를 못 읽으면 아무것도 지우지 않는다. 하루 정리에 포함되고, 테스트 잔여물은 하루 수십 GB 씩 쌓일 수 있어 **6시간마다 따로** 한 번 더 돈다(로그만, Slack 없음). 확보량은 지우기 전후 디스크 여유 공간 차이로 잰다.
   - **건너뛰는 카드**: 락(`.lock`·`.review.lock`·`.reviewloop.lock`·`.epic.lock`)이나 `.decision.json` 이 있는 카드, 끝나지 않은(done·stopped 가 아닌) 에픽과 그 태스크·워커. 끝나지 않은 에픽 자체의 `epic-design.md`·`epic.opts.json` 도 남긴다.
+  - **Docker 자원**(`lib-docker.js`): 이름 · compose 프로젝트 라벨 · 이미지 태그에 **카드 키**(`ekyb-1305` · `ekyb_1305` · `ekyb1305`, 프로젝트 설정 `dockerNameAliases` 의 별칭 접두사 — 예 `pai-pg` → `pai-pg-636`)가 든 컨테이너 · 볼륨 · 이미지만 대상이다. 카드 키가 없는 로컬 개발 스택(`aml-control-local` · `kyb-postgres` · `kyb-api_postgres_data`)과 기본 이미지(`postgres` · `wiremock` …)는 걸리지 않는다.
+    - **카드 완료 즉시**: clone 을 지우는 `removeCardClones` 끝에서 그 카드의 컨테이너(`docker rm -f -v`, 익명 볼륨 포함) → 이름 있는 볼륨 → 카드 태그 이미지를 지운다. 기다리지 않고 뒤에서 돌아 docker 가 느려도 완료 처리를 붙잡지 않는다(서버 로그 `[docker] <KEY> 정리: …`).
+    - **하루 정리**(`lib-docker.sweepPlan`): 완료 기록이 있는 카드, 또는 마지막 기록 뒤 `cloneRetentionDays` 넘게 움직임이 없는 카드의 남은 자원. 뒤의 경우 **돌고 있는 컨테이너가 있으면 그 카드 것은 통째로 남긴다.** 위의 「건너뛰는 카드」도 그대로 적용된다. 이어서 `docker volume prune -f`(Docker 23+ 기본 = 익명 볼륨만), `docker image prune -f`(태그 없는 이미지), `docker builder prune -f --filter until=168h` 로 비운다. docker 가 없거나 응답하지 않으면 건너뛴다.
   - 정리한 것이 있으면 그 clone 베이스를 쓰는 프로젝트의 Slack 웹훅으로 한 줄(`🧹 오래된 작업 정리 — clone N개 · 기록 N개 · 로그 N개 잘라냄, 합계 …`)을 보낸다.
 - **구버전 루프 자동 교체**: 루프 시작 시 `loop-<type>.ver` 에 `LOOP_VERSION` 을 기록한다. 백엔드가 시작될 때 실행 중인 루프의 버전 마커가 현재와 다르거나 없으면(=구버전 프로세스), 그 루프를 종료하고 신버전으로 자동 재시작한다. (코드 업데이트 후 옛 루프가 계속 도는 문제 방지)
 
@@ -1091,9 +1095,11 @@ loop-work/                     # (= 저장소 루트)
 └─ dashboard/
    ├─ server.js                # Express 백엔드 (라우팅·루프·Jira REST)
    ├─ lib.js                   # 순수 로직 + 프로젝트 스토어 (단위 테스트 대상)
+   ├─ lib-docker.js            # 끝난 카드의 Docker 자원(컨테이너 · 볼륨 · 이미지) 고르기 · 지우기
    ├─ slack-socket.js          # Slack 버튼 클릭 수신(Socket Mode) → 대시보드 API 실행
    ├─ test/lib.test.js         # 단위 테스트 (node:test) — `npm test`
    ├─ test/retention.test.js   # 오래된 작업 정리(보관 기간) 판단 회귀 테스트 — 무엇을 지우고 남기는지
+   ├─ test/docker-clean.test.js # 카드 Docker 자원(컨테이너 · 볼륨 · 이미지) 고르기 — 카드 키 표기 · 별칭 · 진행 중 카드 제외
    ├─ test/engine-tools.test.js    # 엔진 도구 켜기(Artifact 는 게시 규칙 있는 build 만 · Chrome 기본 끔)
    ├─ test/render-usage.test.js    # 렌더러가 실행별 토큰 사용량을 로그 · usage.jsonl 에 남기는지
    ├─ test/approval-head.test.js   # 승인 마커가 지금 PR head 에 대한 것인지(lib.approvalOf)·GitHub 일시 오류 판정 회귀 테스트

@@ -10,6 +10,7 @@ const path = require("path");
 const os = require("os");
 const { spawn, execFile, execFileSync } = require("child_process");
 const monitorLib = require("./lib-monitor");
+const dockerLib = require("./lib-docker");
 
 const app = express();
 app.use(express.json({ limit: "25mb" })); // 이미지(base64) 첨부 페이로드 허용
@@ -64,6 +65,7 @@ const DEFAULT_CONFIG = {
   model: "",                                    // 엔진에 넘길 모델명. 비우면 엔진 기본 모델
   retentionDays: 30,                            // 마지막 활동 후 이 일수가 지난 카드는 .state 산출물을 지우고 summary 만 남김(0=끔)
   cloneRetentionDays: 7,                        // 완료 후 이 일수가 지난 카드의 clone 사본 삭제(0=끔)
+  dockerNameAliases: "",                        // 카드 Docker 자원 이름의 별칭 접두사(쉼표 구분, 예: pai-pg → pai-pg-636 을 PHYS-636 것으로 본다)
   tmpCleanPrefixes: "",                         // 임시 폴더($TMPDIR)에서 지울 항목 접두사(쉼표 구분, 예: aml-). 비우면 끔
   tmpRetentionHours: 24,                        // 위 항목이 이 시간보다 오래되면 삭제
 };
@@ -435,7 +437,34 @@ function removeCardClones(cfg, key) {
     try { fs.rmSync(dir, { recursive: true, force: true }); removed.push(ent.name); }
     catch (e) { errors.push(`${ent.name}: ${(e && e.message) || e}`); }
   }
+  cleanCardDocker(cfg, key);
   return { removed, errors };
+}
+
+// 끝난 카드가 띄운 Docker 자원(컨테이너 · 볼륨 · 카드 태그 이미지)을 내린다. docker 가 느리거나 꺼져 있어도
+// 완료 처리를 붙잡지 않도록 기다리지 않는다.
+function cleanCardDocker(cfg, key) {
+  dockerLib.cleanCard(key, dockerLib.parseAliases(cfg && cfg.dockerNameAliases)).then((r) => {
+    if (!r.ok) return console.warn(`[docker] ${key} 정리 건너뜀: ${r.error}`);
+    if (r.containers || r.volumes || r.images || r.errors.length) {
+      console.log(`[docker] ${key} 정리: 컨테이너 ${r.containers} · 볼륨 ${r.volumes} · 이미지 ${r.images}${r.errors.length ? ` (실패 ${r.errors.length}: ${r.errors[0]})` : ""}`);
+    }
+  }).catch((e) => console.warn(`[docker] ${key} 정리 오류:`, e.message));
+}
+
+// 하루 정리의 Docker 몫: 완료됐거나 clone 보관 일수 넘게 움직임이 없는 카드의 자원 + 익명 볼륨 · 빌드 캐시.
+async function runDockerSweep({ dryRun } = {}) {
+  const active = new Set();
+  let staleDays = 0;
+  for (const t of retentionTargets()) {
+    const stateDir = path.join(t.base, ".state");
+    let names = [];
+    try { names = fs.readdirSync(stateDir); } catch {}
+    for (const k of retentionActiveKeys(stateDir, names).active) active.add(k);
+    staleDays = Math.max(staleDays, t.cloneDays || 0);
+  }
+  const aliases = new Map(listProjects().map((p) => [p.id, dockerLib.parseAliases((getProject(p.id) || {}).dockerNameAliases)]));
+  return dockerLib.sweep({ history: readHistoryLines(), active, staleDays, aliasesOf: (id) => aliases.get(id) || [], dryRun });
 }
 
 // ----- 오래된 작업 정리(보관 기간) -----
@@ -614,18 +643,23 @@ function retentionSummary(r) {
   const errs = r.bases.reduce((a, b) => a + b.errors.length, 0);
   const days = r.bases.map((b) => `기록 ${b.retentionDays || "끔"}${b.retentionDays ? "일" : ""} · clone 완료 후 ${b.cloneDays || "끔"}${b.cloneDays ? "일" : ""}`)[0] || "";
   const tmp = (r.tmp && r.tmp.removed) || 0;
-  return { clones, files, tmp, logs: r.logs.filter((l) => l.kb).length, errors: errs, total: fmtKb(r.totalKb),
-    text: `🧹 오래된 작업 정리 — clone ${clones}개 · 기록 ${files}개 · 임시 ${tmp}개 · 로그 ${r.logs.filter((l) => l.kb).length}개 잘라냄, 합계 ${fmtKb(r.totalKb)}${errs ? ` (실패 ${errs}건)` : ""}${days ? `\n• 보관: ${days}` : ""}` };
+  const d = r.docker && r.docker.ok ? r.docker : null;
+  const docker = d ? d.containers + d.volumes + d.images : 0;
+  const dockerLine = d && (docker || (d.pruned || []).length)
+    ? `\n• Docker: 카드 ${d.cards.length}장 · 컨테이너 ${d.containers} · 볼륨 ${d.volumes} · 이미지 ${d.images}${(d.pruned || []).length ? ` · 비움 ${d.pruned.join(", ")}` : ""}${d.errors.length ? ` (실패 ${d.errors.length}건)` : ""}` : "";
+  return { clones, files, tmp, docker, logs: r.logs.filter((l) => l.kb).length, errors: errs, total: fmtKb(r.totalKb),
+    text: `🧹 오래된 작업 정리 — clone ${clones}개 · 기록 ${files}개 · 임시 ${tmp}개 · 로그 ${r.logs.filter((l) => l.kb).length}개 잘라냄, 합계 ${fmtKb(r.totalKb)}${errs ? ` (실패 ${errs}건)` : ""}${days ? `\n• 보관: ${days}` : ""}${dockerLine}` };
 }
 
 async function scheduledRetention() {
   const r = runRetention({});
+  try { r.docker = await runDockerSweep({}); } catch (e) { r.docker = { ok: false, error: e.message }; }
   const s = retentionSummary(r);
   console.log(`[retention] ${s.text.split("\n")[0]}`);
-  if (!s.clones && !s.files && !s.logs && !s.tmp) return;
+  if (!s.clones && !s.files && !s.logs && !s.tmp && !s.docker) return;
   const sent = new Set();
   for (const b of r.bases) {
-    if (!b.clones.length && !b.stateFiles && !s.tmp) continue;
+    if (!b.clones.length && !b.stateFiles && !s.tmp && !s.docker) continue;
     const pid = b.projects.find((id) => (getProjectCreds(id) || {}).slackWebhookUrl);
     const url = pid && getProjectCreds(pid).slackWebhookUrl;
     if (!url || sent.has(url)) continue;
@@ -2396,12 +2430,12 @@ if (LIVERELOAD) {
 }
 
 // 오래된 작업 정리 — preview 는 지울 대상과 크기만, run 은 실제로 지운다.
-app.get("/api/cleanup/preview", (req, res) => {
-  try { const r = runRetention({ dryRun: true }); res.json({ ok: true, ...r, summary: retentionSummary(r), last: lastRetention && { at: lastRetention.at, summary: retentionSummary(lastRetention) } }); }
+app.get("/api/cleanup/preview", async (req, res) => {
+  try { const r = runRetention({ dryRun: true }); try { r.docker = await runDockerSweep({ dryRun: true }); } catch (e) { r.docker = { ok: false, error: e.message }; } res.json({ ok: true, ...r, summary: retentionSummary(r), last: lastRetention && { at: lastRetention.at, summary: retentionSummary(lastRetention) } }); }
   catch (e) { res.status(500).json({ ok: false, message: e.message }); }
 });
-app.post("/api/cleanup/run", (req, res) => {
-  try { const r = runRetention({}); console.log(`[retention] (수동) ${retentionSummary(r).text.split("\n")[0]}`); res.json({ ok: true, ...r, summary: retentionSummary(r) }); }
+app.post("/api/cleanup/run", async (req, res) => {
+  try { const r = runRetention({}); try { r.docker = await runDockerSweep({}); } catch (e) { r.docker = { ok: false, error: e.message }; } console.log(`[retention] (수동) ${retentionSummary(r).text.split("\n")[0]}`); res.json({ ok: true, ...r, summary: retentionSummary(r) }); }
   catch (e) { res.status(500).json({ ok: false, message: e.message }); }
 });
 
