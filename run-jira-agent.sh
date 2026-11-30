@@ -30,6 +30,7 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # LLM 엔진 추상화(ENGINE/MODEL). run-cycle.js·server.js 가 env 로 주입한다.
 source "${SELF_DIR}/lib-engine.sh"
+source "${SELF_DIR}/lib-pr.sh"
 
 # ===== 설정 (환경변수로 주입 가능, 없으면 기본값) =====
 WORK_DIR="${WORK_DIR:-${SELF_DIR}}"
@@ -468,6 +469,8 @@ ${CI_FAILED_TEXT}
 고칠 수 없으면(원인 불명, 로컬 재현 불가로 안전한 수정이 불가능, 검사 무력화 외에 방법이 없음) 사유와 읽은 로그의 핵심을 출력하고 '비정상 종료'하세요. 억지로 통과시키지 마세요."
 elif [[ -n "${RESOLVE_CONFLICT:-}" ]]; then
   echo ">> [${ISSUE_KEY}] [RESOLVE-CONFLICT] base 충돌 rebase 해소 + 재푸시${REWORK_ONLY_OWNER:+ · 대상 PR ${REWORK_ONLY_OWNER}#${REWORK_ONLY_NUM:-}}"
+  CONFLICT_HEAD_BEFORE=""
+  [[ -n "${REWORK_ONLY_OWNER:-}" && -n "${REWORK_ONLY_NUM:-}" ]] && CONFLICT_HEAD_BEFORE="$(pr_head_sha "${REWORK_ONLY_OWNER}" "${REWORK_ONLY_NUM}")"
   CONFLICT_FOCUS=""
   if [[ -n "${REWORK_ONLY_OWNER:-}" && -n "${REWORK_ONLY_NUM:-}" ]]; then
     CONFLICT_FOCUS="[대상 PR 한정] 이번 작업은 오직 '${REWORK_ONLY_OWNER}' 저장소의 PR #${REWORK_ONLY_NUM} 하나에만 수행하세요. 그 외 repo/PR 은 절대 건드리지 마세요.
@@ -581,6 +584,13 @@ if [[ "${CLAUDE_OK}" -eq 0 ]]; then
   # 멀티 repo: 생성된 '모든' PR URL 수집(중복 제거, 순서 보존). 첫 번째를 대표로 사용(결과 판정·Slack).
   ALL_PRS="$(grep -oE 'https://github\.com/[^ )]+/pull/[0-9]+' "${CLAUDE_OUT}" | awk '!seen[$0]++' || true)"
   PR_URL="${ALL_PRS%%$'\n'*}"   # 첫 줄(대표 PR) — 순수 bash(파이프 SIGPIPE 회피)
+  # 충돌 해소는 답이 아니라 PR 상태로 판정한다 — 해소 · 푸시를 끝내고도 마지막 답이 엉뚱한 알림 설명으로
+  # 끝나 PR 주소가 빠지면 '미완료'로 몰려 에픽이 멈췄다(EKYB-1311).
+  if [[ -z "${PR_URL}" && -n "${RESOLVE_CONFLICT:-}" ]] \
+     && pr_conflict_resolved "${REWORK_ONLY_OWNER:-}" "${REWORK_ONLY_NUM:-}" "${CONFLICT_HEAD_BEFORE:-}"; then
+    PR_URL="https://github.com/${REWORK_ONLY_OWNER}/pull/${REWORK_ONLY_NUM}"; ALL_PRS="${PR_URL}"
+    echo ">> [${ISSUE_KEY}] 답에 PR 주소는 없지만 ${REWORK_ONLY_OWNER}#${REWORK_ONLY_NUM} 의 head 가 바뀌고 충돌이 풀림 → 해소 성공으로 판정"
+  fi
   # 브랜치명: PR 의 실제 head 브랜치를 우선 사용(feat/·fix/ 등 접두사 무관). 실패 시 출력에서 접두사 포괄 추출.
   if [[ -n "${PR_URL}" ]]; then
     BRANCH_OUT="$(gh pr view "${PR_URL}" --json headRefName --jq '.headRefName' 2>/dev/null || true)"

@@ -487,6 +487,7 @@ Sentry 가 잡은 에러를 **「Sentry 작동 업무 처리」 에픽의 하위
     해소 커밋은 아무도 보지 않은 코드이므로 CI 수정([4.3e](#43e-ci-단계-ci-실패-자동-수정))과 **같은 규칙**으로 다시 리뷰를 받는다.
   - **대기 시간의 기준은 '충돌을 처음 감지한 시점'** 이다. 사람이 먼저 해소하면 기준 시각은 사라지고, 다시 충돌나면 처음부터 센다.
   - 안전하게 해소할 수 없으면 하위 스크립트가 **푸시하지 않고 비정상 종료**하고, 러너는 사유와 함께 `paused` 로 중단한다.
+  - **성공 판정은 PR 상태로도 한다**(`lib-pr.sh` 의 `pr_conflict_resolved`): 에이전트의 마지막 답에 PR 주소가 없어도, 실행 전에 적어 둔 대상 PR head 가 바뀌었고 GitHub 가 `MERGEABLE` 로 보면(푸시 직후 `UNKNOWN` 이면 10초 간격 최대 6번 다시 본다) 해소 성공으로 본다. 예전엔 해소 · 푸시를 끝내고도 답이 엉뚱한 알림 설명으로 끝나 '미완료'로 몰리고 에픽이 새 카드를 꺼내지 않았다(EKYB-1311).
   - **자동 병합 게이트에도 반영**된다(`mergeReadyState → "conflicting"`): 충돌 PR 은 승인·시간과 무관하게 자동 병합하지 않는다.
     예전엔 병합을 시도했다가 실패해 그대로 멈췄다.
   - 꺼져 있어도 **PR 목록의 `⚠️ 충돌 해소·재푸시` 버튼**과 **Slack 알림 버튼**으로 즉시 실행할 수 있다.
@@ -1069,6 +1070,7 @@ loop-work/                     # (= 저장소 루트)
 ├─ run-review-loop.sh          # 한 PR 을 승인될 때까지 '반영→재리뷰' 반복 (대시보드 '승인까지 루프')
 ├─ detect-cards.sh             # 대상 카드 탐지 (plan/build/review)
 ├─ lib-engine.sh               # LLM 엔진 추상화(claude/codex/gemini) — 위 3개 스크립트가 source
+├─ lib-pr.sh                   # PR 상태 확인(head sha · 충돌 해소 판정) — run-jira-agent.sh 가 source
 ├─ lib-notify.sh               # 리뷰 승인 알림의 CI 게이트 — run-review.sh · run-review-loop.sh 가 source
 ├─ ci-state.js                 # PR 의 CI 상태 조회/대기 CLI(판정은 dashboard/lib.js 와 공유)
 ├─ loop-plan.sh                # plan 루프
@@ -1100,6 +1102,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ test/lib.test.js         # 단위 테스트 (node:test) — `npm test`
    ├─ test/retention.test.js   # 오래된 작업 정리(보관 기간) 판단 회귀 테스트 — 무엇을 지우고 남기는지
    ├─ test/docker-clean.test.js # 카드 Docker 자원(컨테이너 · 볼륨 · 이미지) 고르기 — 카드 키 표기 · 별칭 · 진행 중 카드 제외
+   ├─ test/pr-tools.test.js       # lib-pr.sh 충돌 해소 판정(head 변경 · MERGEABLE · UNKNOWN 재확인)
    ├─ test/engine-tools.test.js    # 엔진 도구 켜기(Artifact 는 게시 규칙 있는 build 만 · Chrome 기본 끔)
    ├─ test/render-usage.test.js    # 렌더러가 실행별 토큰 사용량을 로그 · usage.jsonl 에 남기는지
    ├─ test/approval-head.test.js   # 승인 마커가 지금 PR head 에 대한 것인지(lib.approvalOf)·GitHub 일시 오류 판정 회귀 테스트
