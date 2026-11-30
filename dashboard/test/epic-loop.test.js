@@ -1276,3 +1276,52 @@ test("runEpicSlots: 대기에서 깨는 카드도 동시 실행 수를 넘기지
   assert.equal(peak, 2, `동시 실행 최대 ${peak}`);
   assert.ok(f.events.includes("wake C-1 time") && f.events.includes("wake C-2 time"));
 });
+
+test("parseParkMarker: WAIT_FOR 는 선행 카드 키를 읽고, 시각은 못 알아챌 때를 위한 안전장치로만 둔다", () => {
+  const now = Date.parse("2026-11-30T04:14:00Z");
+  const p = lib.parseParkMarker("보류합니다\nWAIT_FOR: PHYS-618 — #574 가 develop 에 병합된 뒤 시작\nFAILED: x", now);
+  assert.equal(p.kind, "wait");
+  assert.equal(p.waitFor, "PHYS-618");
+  assert.equal(p.reason, "#574 가 develop 에 병합된 뒤 시작");
+  assert.ok(p.until > now + 3600000, "안전장치 시각은 넉넉히");
+  const bad = lib.parseParkMarker("WAIT_FOR: 언젠가", now);
+  assert.equal(bad.waitFor, undefined);
+  assert.equal(bad.kind, "wait");
+});
+
+test("runEpicSlots: WAIT_FOR 대기 카드는 선행 카드가 끝나는 즉시 깨운다(시각을 기다리지 않는다)", async () => {
+  const f = parkEpic([
+    { key: "D-1", park: (n, clock) => (n === 1 ? { kind: "wait", waitFor: "D-2", until: clock.t + 1e9, wakeOnUpdate: false } : null) },
+    { key: "D-2" },
+  ], { cap: 2 });
+  const run = f.h.runTask;
+  f.h.runTask = async (t, step) => { if (t.key === "D-2") await new Promise((r) => setTimeout(r, 20)); return run(t, step); };
+  const r = await lib.runEpicSlots(f.h);
+  assert.equal(r.outcome, "done");
+  assert.equal(r.doneCount, 2);
+  assert.ok(f.events.includes("wake D-1 dependency"), f.events.join(" | "));
+});
+
+test("runEpicSlots: 이 에픽에서 본 선행 카드가 목록에서 빠지면(밖에서 병합) 기다리던 카드를 깨운다", async () => {
+  const cards = [
+    { key: "E-1", park: (n, clock) => (n === 1 ? { kind: "wait", waitFor: "E-9", until: clock.t + 1e9, wakeOnUpdate: false } : null) },
+  ];
+  const f = parkEpic(cards, { cap: 2 });
+  let calls = 0;
+  const base = f.h.fetchChildren;
+  // 처음엔 E-9 가 목록에 있다가(러너가 잡지 않는 카드), 다음 조회부터 빠진다.
+  f.h.fetchChildren = async () => { calls += 1; const l = await base(); return calls === 1 ? [...l, { key: "E-9", labels: ["x"], blockedBy: ["E-1"], updated: "" }] : l; };
+  f.h.pollMs = 5;
+  const r = await lib.runEpicSlots(f.h);
+  assert.equal(r.outcome, "done");
+  assert.ok(f.events.includes("wake E-1 dependency"), f.events.join(" | "));
+});
+
+test("mergeHoldFor: 다른 카드가 기다리는 선행 카드가 병합 대기 중이면 나머지 카드의 자동 병합을 미룬다", () => {
+  const waitFor = new Map([["PHYS-640", "PHYS-618"]]);
+  assert.equal(lib.mergeHoldFor("PHYS-643", waitFor, ["PHYS-618", "PHYS-643"]), "PHYS-618");
+  assert.equal(lib.mergeHoldFor("PHYS-618", waitFor, ["PHYS-618", "PHYS-643"]), null, "선행 카드 자신은 미루지 않는다");
+  assert.equal(lib.mergeHoldFor("PHYS-643", waitFor, ["PHYS-643"]), null, "선행 카드가 병합 대기가 아니면 미루지 않는다");
+  assert.equal(lib.mergeHoldFor("PHYS-643", new Map(), ["PHYS-618"]), null);
+  assert.ok(lib.MERGE_HOLD_MAX_MIN > 0);
+});

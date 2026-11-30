@@ -221,6 +221,7 @@ function writeStatus(patch) {
 // 돌고 있는(또는 멈춘) 카드별 상태 — key → { key, summary, step, stepStartedAt, status, reason, 병합 대기 필드… }
 // 끝난 카드는 빠진다. 중단·중지 시 남은 항목이 곧 카드별 재개 지점이다.
 const WORKERS = new Map();
+const WAITERS = new Map();   // 대기 카드 → 기다리는 선행 카드(WAIT_FOR). 병합 대기의 자동 병합 미루기에 쓴다.
 const AWAIT_FIELDS = ["waitStartedAt", "autoMerge", "autoMergeAfterMin", "autoMergeAt", "autoMergeState",
   "autoResolveConflict", "conflictAfterMin", "conflictSince", "conflictState", "conflictAt", "conflictPRs"];
 const AWAIT_RESET = Object.fromEntries(AWAIT_FIELDS.map((k) => [k, null]));
@@ -661,13 +662,13 @@ async function actionRunsOf(or, sha) {
   } catch { return null; }
 }
 async function prCiState(or, number) {
-  const p = await ghJsonStrict(["pr", "view", String(number), "--repo", or, "--json", "state,headRefOid,headRefName,baseRefName,statusCheckRollup"]);
+  const p = await ghJsonStrict(["pr", "view", String(number), "--repo", or, "--json", "state,headRefOid,headRefName,baseRefName,statusCheckRollup,mergeable"]);
   const sha = (p && p.headRefOid) || "";
   let state = lib.ciStateOf(p && p.statusCheckRollup);
   if (state === "none") state = lib.ciStateWithRuns(state, await actionRunsOf(or, sha));
   const failed = lib.failedChecks(p && p.statusCheckRollup);
   const base = await applyBaseline(or, (p && p.baseRefName) || "", (p && p.headRefName) || "", state, failed);
-  return { prState: (p && p.state) || "", sha, state: base.state, failed: base.state === "pass" ? [] : failed, preexisting: base.preexisting };
+  return { prState: (p && p.state) || "", mergeable: (p && p.mergeable) || "", sha, state: base.state, failed: base.state === "pass" ? [] : failed, preexisting: base.preexisting };
 }
 // CI 가 확정될 때까지(도는 체크가 없어질 때까지) 기다린다.
 async function waitCi(or, number) {
@@ -677,6 +678,8 @@ async function waitCi(or, number) {
     if (stopRequested()) return { stop: true };
     const c = await prCiState(or, number);
     if (c.prState && c.prState !== "OPEN") return { ...c, closed: true };
+    // 충돌난 PR 은 CI 를 기다리거나 고쳐 봐야 다시 써진다 — 병합 대기의 충돌 해소로 넘긴다.
+    if (c.mergeable === "CONFLICTING") return { ...c, conflict: true };
     // 체크가 아직 하나도 없으면 '없는 repo'인지 '방금 푸시해 아직 안 올라온 것'인지 알 수 없다 → 잠깐 기다려 본다.
     if (c.state !== "pending" && !(c.state === "none" && Date.now() < graceUntil)) return c;
     if (Date.now() >= until) return { ...c, timeout: true };
@@ -710,6 +713,10 @@ async function ciFixLoop(task, pr, max) {
     const c = await waitCi(pr.owner, pr.number);
     if (c.stop) return { ok: false, stop: true };
     if (c.closed) return { ok: true, note: `${tag} PR 이 ${c.prState} → 건너뜀` };
+    if (c.conflict) {
+      log(`${task.key} ${tag} CI 대기 중 base 충돌 감지 → CI 는 두고 충돌부터 해소`);
+      return { ok: true, conflict: true, note: `${tag} base 충돌 → 병합 대기에서 해소` };
+    }
     // CI 가 아직 도는 중이면 실패가 아니다 — 이 카드만 대기로 돌리고 15분 뒤 같은 단계부터 다시 본다.
     if (c.timeout) return { ok: false, reason: `${tag} CI 가 ${CI_WAIT_MAX_MS / 60000}분 안에 끝나지 않았습니다(아직 진행 중).`,
       park: { kind: "wait", until: Date.now() + 15 * 60000, reason: "CI 진행 중", wakeOnUpdate: false } };
@@ -833,6 +840,7 @@ async function stepAwaitMerge(task) {
   let conflictSince = null, conflictNotified = false;   // 충돌을 처음 본 시각(대기 시간의 기준) · 알림 1회 제한
   let behindUpdates = 0;
   let unreviewedRuns = 0, unreviewedNotified = false;
+  let holdSince = null, holdNotified = "";
   // 뒤처진 PR 을 base 위로 올린다. 올린 게 하나라도 있으면 true — 호출한 쪽은 다음 폴링에서 재리뷰 · CI 를 기다린다.
   const catchUpBase = async (prs, why) => {
     if (behindUpdates >= lib.BEHIND_UPDATE_MAX) return false;
@@ -987,6 +995,25 @@ async function stepAwaitMerge(task) {
       conflictAt: cd.dueMs ? new Date(cd.dueMs).toISOString().replace(/\.\d{3}Z$/, "Z") : null,
       conflictPRs: conflicts.map((p) => `${p.owner}#${p.number}`),
     });
+    // 다른 카드가 기다리는 선행 카드가 병합 대기 중이면 그 카드가 먼저 들어가게 자동 병합을 미룬다(최대 MERGE_HOLD_MAX_MIN 분).
+    if (d.merge && !autoMergeTried) {
+      const awaiting = [...WORKERS].filter(([, w]) => w && w.step === "await-merge").map(([k]) => k);
+      const holdFor = lib.mergeHoldFor(task.key, WAITERS, awaiting);
+      if (!holdFor) holdSince = null;
+      else {
+        holdSince = holdSince || Date.now();
+        if (Date.now() - holdSince < lib.MERGE_HOLD_MAX_MIN * 60000) {
+          if (holdNotified !== holdFor) {
+            holdNotified = holdFor;
+            log(`${task.key} 자동 병합 미룸 — 다른 카드가 기다리는 ${holdFor} 가 먼저 병합되게 (최대 ${lib.MERGE_HOLD_MAX_MIN}분)`);
+            await slack(`⏸ [${EPIC_KEY}] ${task.key} — 다른 카드가 기다리는 ${holdFor} 가 먼저 병합되도록 자동 병합을 잠시 미룹니다(최대 ${lib.MERGE_HOLD_MAX_MIN}분).`);
+          }
+          setWorker(task.key, { autoMergeState: `hold:${holdFor}` });
+          await sleep(MERGE_POLL_MS);
+          continue;
+        }
+      }
+    }
     // 병합 직전에 base 가 앞서 있으면 먼저 따라잡는다 — 'base 최신 필수' 저장소는 그대로 두면 병합이 거부된다.
     if (d.merge && !autoMergeTried) {
       const behind = lib.behindPRs(openPRs);
@@ -1143,14 +1170,19 @@ async function failureNotice(r, tail) {
     onPark: (r, { count }) => {
       const p = r.park;
       const at = new Date(p.until).toISOString().replace(/\.\d{3}Z$/, "Z");
-      const what = p.kind === "needs-human" ? `사람 작업 대기 — ${p.reason || r.reason}` : `${p.reason || "시각 대기"} — ${new Date(p.until).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" })} 에 다시 시도`;
+      const at2 = new Date(p.until).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" });
+      const what = p.kind === "needs-human" ? `사람 작업 대기 — ${p.reason || r.reason}`
+        : p.waitFor ? `선행 카드 ${p.waitFor} 완료 대기 — ${p.reason || ""} (끝나면 바로, 늦어도 ${at2} 에 다시 시도)`
+        : `${p.reason || "시각 대기"} — ${at2} 에 다시 시도`;
+      if (p.waitFor) WAITERS.set(r.key, p.waitFor); else WAITERS.delete(r.key);
       setWorker(r.key, { status: "waiting", step: r.step, reason: what, wakeAt: at, parkKind: p.kind });
       log(`대기: ${r.key} · ${r.step} — ${what} (${count}회째)`);
       history(r.key, "parked");
       notify(`⏳ [${EPIC_KEY}] ${r.key} · ${r.step} — ${what}. 이 카드만 대기로 돌리고 다른 카드는 계속 진행합니다${p.kind === "needs-human" ? " (카드에 코멘트가 달리면 바로 다시 시도)" : ""}.`);
     },
     onWake: (t, { why, step }) => {
-      const label = why === "card-updated" ? "카드에 새 활동" : why === "request" ? "다시 시도 요청" : "대기 시각 도래";
+      WAITERS.delete(t.key);
+      const label = why === "card-updated" ? "카드에 새 활동" : why === "request" ? "다시 시도 요청" : why === "dependency" ? "선행 카드 완료" : "대기 시각 도래";
       log(`대기 해제: ${t.key} · ${step} (${label})`);
       notify(`🔁 [${EPIC_KEY}] ${t.key} · ${step} — ${label}, 다시 시도합니다`);
       setWorker(t.key, { step, stepStartedAt: nowIso(), status: "running", reason: "", wakeAt: null, parkKind: "", ...AWAIT_RESET });
@@ -1184,6 +1216,7 @@ async function failureNotice(r, tail) {
       setWorker(t.key, { summary: t.summary, step, stepStartedAt: nowIso(), status: "running", reason: "", ...AWAIT_RESET });
     },
     onEnd: (r, { active, doneCount }) => {
+      WAITERS.delete(r.key);
       if (r.stop) { setWorker(r.key, { status: "stopped", step: r.step }); return; }
       if (!r.ok) {
         setWorker(r.key, { status: "failed", step: r.step, reason: r.reason });

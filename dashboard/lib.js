@@ -599,7 +599,8 @@ const PARK_WAIT_MAX_MS = 24 * 3600000;
 const PARK_WAIT_DEFAULT_MS = 30 * 60000;    // 시각을 못 읽으면
 const PARK_HUMAN_RECHECK_MIN_DEFAULT = 360; // 사람 작업 대기 카드를 다시 보는 주기(분)
 const PARK_MAX_DEFAULT = 8;                 // 같은 카드를 대기에서 다시 띄우는 최대 횟수 — 넘으면 실패로(무한 재시도 방지)
-const PARK_LINE_RE = /^[\s*`>-]*(WAIT_UNTIL|NEEDS_HUMAN)\s*:\s*(.+?)[\s*`]*$/;
+const PARK_LINE_RE = /^[\s*`>-]*(WAIT_UNTIL|WAIT_FOR|NEEDS_HUMAN)\s*:\s*(.+?)[\s*`]*$/;
+const PARK_WAIT_FOR_FALLBACK_MS = 6 * 3600000;   // 선행 카드 완료를 못 알아챌 때(다른 에픽 카드 등) 다시 보는 시각
 function clampParkHumanMin(v) {
   const n = parseInt(v, 10);
   return Number.isFinite(n) && n > 0 ? Math.min(Math.max(n, 30), 1440) : PARK_HUMAN_RECHECK_MIN_DEFAULT;
@@ -618,6 +619,12 @@ function parseParkMarker(text, nowMs, opts) {
     if (m) last = { tag: m[1], body: m[2].trim() };
   }
   if (!last) return null;
+  if (last.tag === "WAIT_FOR") {
+    // 'WAIT_FOR: PHYS-618 — 이유' — 그 카드가 끝나면 러너가 바로 깨운다. 시각은 못 알아챌 때를 위한 안전장치.
+    const w = last.body.match(/^([A-Z][A-Z0-9]*-\d+)\b\s*(?:[—–-]+\s*)?(.*)$/);
+    if (w) return { kind: "wait", waitFor: w[1], until: now + PARK_WAIT_FOR_FALLBACK_MS, reason: clip(mdStrip(w[2] || `선행 카드 ${w[1]} 완료 대기`), 300), wakeOnUpdate: false };
+    return { kind: "wait", until: now + PARK_WAIT_DEFAULT_MS, reason: clip(mdStrip(last.body), 300), wakeOnUpdate: false };
+  }
   if (last.tag === "NEEDS_HUMAN") {
     return { kind: "needs-human", until: now + clampParkHumanMin(o.humanRecheckMin) * 60000, reason: clip(mdStrip(last.body), 300), wakeOnUpdate: true };
   }
@@ -724,14 +731,19 @@ async function runEpicSlots(h) {
     else if (!r.ok && r.park && (parkCount.get(r.key) || 0) < parkMax) {
       const count = (parkCount.get(r.key) || 0) + 1;
       parkCount.set(r.key, count);
-      parked.set(r.key, { r, since: now(), until: r.park.until, wakeOnUpdate: !!r.park.wakeOnUpdate });
+      parked.set(r.key, { r, since: now(), until: r.park.until, wakeOnUpdate: !!r.park.wakeOnUpdate, waitFor: r.park.waitFor || "" });
       if (h.onPark) h.onPark(r, { count, active: [...active.keys()] });
       if (wake) { const w = wake; wake = null; w(); } else settled = true;
       return;
     } else if (!r.ok) failures.push(r.park ? { ...r, reason: `${r.reason} (대기 후 재시도 ${parkMax}회를 넘김)`, park: undefined } : r);
-    else doneCount += 1;
+    else { doneCount += 1; wakeWaiters(r.key); }
     if (h.onEnd) h.onEnd(r, { active: [...active.keys()], doneCount });
     if (wake) { const w = wake; wake = null; w(); } else settled = true;
+  };
+  // 선행 카드가 끝나면 그 카드를 기다리던 카드의 대기 시각을 지금으로 당긴다 — 실제로 띄우는 건 아래 루프가 동시 실행 수 안에서.
+  const known = new Set();
+  const wakeWaiters = (doneKey) => {
+    for (const p of parked.values()) if (p.waitFor === doneKey && p.until > now()) { p.until = now(); p.depDone = true; }
   };
   const unpark = (key, why) => {
     const p = parked.get(key);
@@ -757,7 +769,7 @@ async function runEpicSlots(h) {
     if (!stopping) {
       const capNow = Math.max(1, h.capacity ? h.capacity() : 1);
       const due = [...parked].filter(([, p]) => now() >= p.until).sort((a, b) => a[1].until - b[1].until);
-      for (const [key] of due) { if (active.size >= capNow) break; unpark(key, "time"); }
+      for (const [key, p] of due) { if (active.size >= capNow) break; unpark(key, p.depDone ? "dependency" : "time"); }
     }
     if (!stopping && (failures.length || parked.size) && h.takeRetries) {
       for (const req of h.takeRetries() || []) {
@@ -782,6 +794,10 @@ async function runEpicSlots(h) {
         if (h.onFetchError) h.onFetchError(e, [...active.keys()]);
       }
       if (children) {
+        // 이 에픽에서 본 적 있는 선행 카드가 목록에서 빠졌으면(밖에서 병합 등) 끝난 것으로 본다.
+        // 처음부터 없던 카드(다른 에픽)는 알 수 없으니 안전장치 시각에 맡긴다.
+        for (const c of children) known.add(c.key);
+        for (const p of parked.values()) if (p.waitFor && known.has(p.waitFor) && !children.some((c) => c.key === p.waitFor)) wakeWaiters(p.waitFor);
         // 사람 작업 대기 카드: 카드에 대기 뒤 새 활동이 있으면 다시 띄운다. 목록에서 빠졌으면(사람이 완료) 대기를 푼다.
         for (const [key, p] of [...parked]) {
           const c = children.find((x) => x.key === key);
@@ -817,6 +833,16 @@ async function runEpicSlots(h) {
     if (settled) { settled = false; continue; }
     await new Promise((r) => { wake = r; if (pollMs > 0) setTimeout(() => { if (wake === r) { wake = null; r(); } }, pollMs); });
   }
+}
+// 다른 카드가 기다리는 선행 카드가 병합 대기 중이면 나머지 카드의 자동 병합을 잠시 미룬다 — 먼저 들어가면
+// base 가 움직여 선행 카드가 또 충돌하고, 기다리는 카드도 계속 밀린다(PHYS-618 · PHYS-640).
+// waitFor: Map(대기 카드 → 선행 카드) · awaiting: 지금 병합 대기 단계인 카드 키들. 미룰 선행 카드 키 | null
+const MERGE_HOLD_MAX_MIN = 90;
+function mergeHoldFor(key, waitFor, awaiting) {
+  const deps = new Set([...(waitFor || new Map()).values()].filter(Boolean));
+  if (!deps.size || deps.has(key)) return null;
+  for (const k of awaiting || []) if (k !== key && deps.has(k)) return k;
+  return null;
 }
 // 이번 단계 다음 단계(마지막이면 null)
 function nextEpicStep(step) {
@@ -1570,7 +1596,7 @@ module.exports = {
   EPIC_CONFLICT_MIN_DEFAULT, EPIC_CONFLICT_MIN_LIMIT, clampConflictMin, isConflicting, conflictingPRs, shouldAutoResolveConflict,
   isBehind, behindPRs, isBehindMergeError, BEHIND_UPDATE_MAX, unreviewedPRs, UNREVIEWED_REVIEW_MAX,
   REVIEW_SUPERSEDED_CI, REVIEW_SUPERSEDED_CONFLICT, REVIEW_SUPERSEDED_STALE, supersededBody,
-  parseParkMarker, parkFromOutput, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
+  parseParkMarker, parkFromOutput, mergeHoldFor, MERGE_HOLD_MAX_MIN, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
   parseAgentRequests, FOLLOWUP_MAX_PER_CARD, epicDigest,
   runIdOfCheckUrl, preexistingFailures, ciWithBaseline,
   approvalOf, approvalNeedsCommitTime, isTransientGhError,
