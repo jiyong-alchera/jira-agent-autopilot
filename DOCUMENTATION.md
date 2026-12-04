@@ -32,7 +32,8 @@ Jira 카드를 자동으로 탐지해 **Claude가 개발 → PR 생성 → 카�
 전용 트리거 라벨(`claude-work`, 기본 label 모드)이 붙고 본인에게 할당된 Jira 카드를 주기적으로 찾아서,
 두 단계로 자동 처리합니다.
 
-- **plan 단계**: Claude가 카드와 코드베이스를 검토하고, 구현 전에 필요한 질문을 카드에 코멘트로 남깁니다.
+- **plan 단계**: Claude가 카드(설명 + 모든 코멘트)와 코드베이스를 검토하고, 구현 전에 필요한 질문을 카드에 코멘트로 남깁니다.
+  코멘트는 카드 조회에 일부만 딸려 오므로 `listJiraIssueComments` 로 전부 읽게 하고, 담당자가 코멘트로 남긴 결정·보정(`[결정 …]` · `[보정 …]`)을 설명보다 우선합니다.
 - **build 단계**: 담당자의 답변을 반영해 실제로 코드를 작성하고, 브랜치 생성 → 커밋 → 푸시 → PR 생성 →
   카드에 완료 요약을 남기고 카드 상태를 완료로 바꿉니다.
 
@@ -1109,6 +1110,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ test/review-loop.test.js # run-review-loop.sh 회귀 테스트 (하위 스크립트·gh 스텁, 네트워크 불필요)
    ├─ test/review-approve-ci-gate.test.js # 승인 알림 CI 게이트 회귀 테스트 (ci-state.js 스텁)
    ├─ test/attachments.test.js # 카드 첨부(이미지·문서) 인식 회귀 테스트 (fetch 스텁, 네트워크 불필요)
+   ├─ test/agent-prompt.test.js # run-jira-agent.sh 프롬프트 지시 회귀 테스트 (plan 이 코멘트를 전부 읽는지)
    ├─ test/office.test.js      # docx·xlsx·pptx 변환 테스트 (실제 zip 컨테이너를 만들어 검증)
    ├─ test/epic-loop.test.js   # 에픽 연속 개발 순수 로직(단계 판정·다음 태스크·제안 답변 채택) 테스트
    ├─ test/sentry.test.js      # Sentry 자동 처리 순수 로직 테스트
