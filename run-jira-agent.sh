@@ -81,6 +81,7 @@ DECISION_INSTR="[결정이 필요해 멈출 때 — 반드시 선택지와 권�
  - 권장안은 서비스 안정성을 최우선으로 고르세요(운영 중단·데이터 손상·회귀 위험이 가장 작고, 되돌리기 쉽고, 한 번에 검증할 수 있는 쪽).
  - 한 번의 실행으로 끝낼 수 없을 만큼 범위가 크면 선택지에 '지금까지 된 것만 이 카드의 PR 로 올리고, 남은 일은 후속 카드로 나눈다(후속 카드에 넣을 범위를 선택지에 적음)'를 넣고, 다른 위험이 없으면 그것을 권장안으로 두세요."
 ALREADY_DONE_MARK="ALREADY_IMPLEMENTED"         # build 무변경(요구 변경이 이미 base 에 있음) 마커 — lib.ALREADY_DONE_MARK 와 동일해야 함
+PARK_MARK_RE="^[[:space:]*\`>-]*(WAIT_UNTIL|WAIT_FOR|NEEDS_HUMAN)[[:space:]]*:"  # 대기 표시 줄 — lib.PARK_LINE_RE 와 같은 줄 머리 규칙
 # CI_FIX 모드가 '무엇을 했는지' 알리는 마커 — run-ci-loop.sh 가 이걸로 재리뷰 필요 여부를 정한다.
 CI_RERUN_MARK="CI_RERUN_ONLY"                   # 코드 변경 없이 재실행만(인프라 장애·플레이크) → 재리뷰 불필요
 CI_PUSHED_MARK="CI_FIX_PUSHED"                  # 코드를 고쳐 푸시함 → 재리뷰 필요
@@ -634,6 +635,11 @@ if [[ "${CLAUDE_OK}" -eq 0 ]]; then
     RESULT="already-done"
     ALREADY_DONE_EVIDENCE="$(grep -E "^[[:space:]*\`]*${ALREADY_DONE_MARK}:" "${CLAUDE_OUT}" | tail -n1 | sed -E "s/^[[:space:]*\`]*${ALREADY_DONE_MARK}:[[:space:]]*//; s/[*\`[:space:]]+\$//")"
     echo ">> [${ISSUE_KEY}] 요구 변경이 이미 base 에 반영됨 → PR 없이 완료 처리: ${ALREADY_DONE_EVIDENCE}"
+  elif [[ "${PHASE}" == "build" && -z "${PR_URL}" ]] && grep -qE "${PARK_MARK_RE}" "${CLAUDE_OUT}"; then
+    # 대기 표시(WAIT_UNTIL·WAIT_FOR·NEEDS_HUMAN)로 끝난 실행은 실패가 아니다. 에픽 러너가 같은 출력으로 대기를 건다.
+    # 미완료로 세면 대기했다 깨어날 때마다 횟수가 쌓여 claude-failed · 실패 코멘트 · Slack ❌ 가 나갔다(AML-514).
+    RESULT="parked"
+    echo ">> [${ISSUE_KEY}] PR 없이 대기 표시로 끝남 → 대기(실패 횟수에 넣지 않음)"
   elif [[ "${PHASE}" == "build" && -z "${PR_URL}" ]]; then
     # build/rework 인데 PR URL 이 없으면 미완료(예: 작업을 백그라운드로 미루고 종료) → 재시도 대상
     RESULT="incomplete"
@@ -724,6 +730,9 @@ if [[ "${RESULT}" == "success" || "${RESULT}" == "skip" || "${RESULT}" == "rewor
       FORCE_REVIEW=1 bash "${SELF_DIR}/run-review.sh" "${ISSUE_KEY}" || echo ">> [${ISSUE_KEY}] 재리뷰 실행 실패" >&2
     fi
   fi
+elif [[ "${RESULT}" == "parked" ]]; then
+  record_history "${RESULT}" "" "${BRANCH_OUT}"
+  exit 1
 else
   count=$(( $(cat "${FAIL_FILE}" 2>/dev/null || echo 0) + 1 ))
   echo "${count}" > "${FAIL_FILE}"

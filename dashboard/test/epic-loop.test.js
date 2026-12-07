@@ -1341,3 +1341,31 @@ test("parkOnFollowups: 같은 실행에서 후속 카드를 만들고 사람 작
   assert.equal(lib.parkOnFollowups(wait, ["AML-519"], 1000), wait);
   assert.equal(lib.parkOnFollowups(null, ["AML-519"], 1000), null);
 });
+
+test("대기 표시로 끝난 build 는 미완료가 아니다: 셸 판정 패턴이 lib.parseParkMarker 와 같은 줄을 잡고, 실패 횟수 · claude-failed 로 가지 않는다", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const { spawnSync } = require("child_process");
+  const sh = fs.readFileSync(path.join(__dirname, "..", "..", "run-jira-agent.sh"), "utf8");
+  const re = (sh.match(/^PARK_MARK_RE="(.+?)"\s/m) || [])[1];
+  assert.ok(re, "run-jira-agent.sh 에 PARK_MARK_RE 가 없습니다");
+  const hit = (out) => spawnSync("bash", ["-c", `grep -qE "${re}" <<< "$1"`, "_", out]).status === 0;
+  const NOW = Date.parse("2026-12-07T07:00:00Z");
+  for (const out of [
+    "요약\nWAIT_UNTIL: 2026-12-07T17:35:00+09:00 — Release 끝나야 함",
+    "**WAIT_FOR: AML-523 — 선행 카드 병합 대기**",
+    "- NEEDS_HUMAN: 담당자가 서명 키를 올려야 함",
+    "> `WAIT_UNTIL: 2026-12-07T09:00:00Z`",
+  ]) {
+    assert.ok(hit(out), out);
+    assert.ok(lib.parseParkMarker(out, NOW), `lib 도 잡아야 함: ${out}`);
+  }
+  for (const out of ["대기가 필요하면 WAIT_UNTIL: 을 쓰라고 했지만 끝까지 했습니다", "작업 끝, PR 없음"]) {
+    assert.ok(!hit(out), out);
+    assert.equal(lib.parseParkMarker(out, NOW), null, out);
+  }
+  // 판정 순서: 대기 분기가 '미완료' 분기보다 먼저 오고, parked 는 실패 횟수를 올리는 블록 앞에서 끝난다
+  assert.ok(sh.indexOf('RESULT="parked"') > 0 && sh.indexOf('RESULT="parked"') < sh.indexOf('RESULT="incomplete"'));
+  const parkedExit = sh.indexOf('elif [[ "${RESULT}" == "parked" ]]; then');
+  assert.ok(parkedExit > 0 && parkedExit < sh.indexOf('count=$(( $(cat "${FAIL_FILE}"'));
+});
