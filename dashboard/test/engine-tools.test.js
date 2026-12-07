@@ -43,3 +43,22 @@ test("engine_phase_model: plan · CI 수정 · 충돌 해소는 Sonnet, build ·
   assert.equal(sh(`engine_phase_model plan`, { ...env, MODEL_PLAN: "claude-haiku-5-5" }), "claude-haiku-5-5");
   assert.equal(sh(`engine_phase_model ci`, { ...env, MODEL_CI: "" }), "claude-opus-5-5", "빈 값이면 MODEL 로 되돌린다");
 });
+
+test("claude 프롬프트는 표준입력으로 넘겨 명령줄(ps · pkill -f)에 보이지 않는다", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "engine-stdin-"));
+  fs.writeFileSync(path.join(dir, "claude"), `#!/usr/bin/env bash
+printf '%s\\n' "$@" > "${dir}/args"; cat > "${dir}/stdin"
+echo '{"type":"result","subtype":"success","result":"끝"}'
+`, { mode: 0o755 });
+  const PROMPT = "규칙: npx playwright test e2e/regression.spec.ts --max-failures=0 를 돌린다";
+  const env = { PATH: `${dir}:${process.env.PATH}`, P: PROMPT, D: dir };
+  for (const script of [`engine_run_text "$P" >/dev/null`, `engine_exec "$P" "$D/log" "$D/out" >/dev/null`]) {
+    fs.rmSync(path.join(dir, "args"), { force: true });
+    sh(script, env);
+    const args = fs.readFileSync(path.join(dir, "args"), "utf8");
+    assert.ok(!args.includes("playwright"), `${script}: 인자에 프롬프트가 보입니다 — ${args}`);
+    assert.match(args, /^-p$/m);
+    assert.equal(fs.readFileSync(path.join(dir, "stdin"), "utf8").trim(), PROMPT, script);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+});

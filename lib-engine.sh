@@ -24,6 +24,7 @@
 #            CLAUDE.md 가 claude.ai Artifact 게시를 요구할 때만)
 #   engine_available [eng]   해당(또는 현재) 엔진 CLI 가 PATH 에 있으면 0
 #   engine_run_text <prompt> 최종 텍스트만 stdout 으로(탐지 등 경량 용도)
+#   claude 는 프롬프트를 표준입력으로 받는다(명령줄에 안 보이게 — ps · pkill -f 에 걸리지 않음).
 #   engine_exec <prompt> <log> <out>
 #            실행 과정을 <log> 에, 최종 텍스트를 <out> 에 기록. 종료코드는 ENGINE_STATUS.
 #            claude 는 stream-json + render-claude-stream.js 로 사람이 읽는 로그를 남기고,
@@ -98,7 +99,7 @@ engine_available() {
 engine_run_text() {
   local prompt="$1"
   _engine_build_cmd || { echo "ERROR: 알 수 없는 엔진 '${ENGINE:-}'" >&2; return 3; }
-  "${_ENGINE_CMD[@]}" "${prompt}"
+  if [[ "${ENGINE:-claude}" == "claude" ]]; then "${_ENGINE_CMD[@]}" <<< "${prompt}"; else "${_ENGINE_CMD[@]}" "${prompt}"; fi
 }
 
 # 실행 과정을 log 에, 최종 텍스트를 out 에 기록. 종료코드는 전역 ENGINE_STATUS.
@@ -110,8 +111,10 @@ engine_exec() {
   _engine_build_cmd || { echo "ERROR: 알 수 없는 엔진 '${engine}'" >&2; ENGINE_STATUS=3; return 3; }
 
   if [[ "${engine}" == "claude" ]] && command -v node >/dev/null 2>&1 && [[ -f "${renderer}" ]]; then
-    # Claude: stream-json → 사람이 읽는 렌더 로그 + 최종 텍스트
-    "${_ENGINE_CMD[@]}" "${prompt}" --output-format stream-json --verbose 2>>"${logf}" \
+    # Claude: stream-json → 사람이 읽는 렌더 로그 + 최종 텍스트.
+    # 프롬프트는 표준입력으로 넘긴다 — 인자로 주면 ps 에 그대로 보여, 다른 세션의 'pkill -f <문구>' 가
+    # 프롬프트(프로젝트 규칙 속 명령 예시)와 맞아 에이전트가 같이 죽었다(AML-523, 2026-12-07).
+    "${_ENGINE_CMD[@]}" --output-format stream-json --verbose <<< "${prompt}" 2>>"${logf}" \
       | node "${renderer}" "${logf}" \
       | tee "${outf}"
     local ps=("${PIPESTATUS[@]}")
