@@ -634,6 +634,18 @@ function parseParkMarker(text, nowMs, opts) {
   const until = Math.min(Math.max(want, now + PARK_WAIT_MIN_MS), now + PARK_WAIT_MAX_MS);
   return { kind: "wait", until, reason: clip(mdStrip((m && m[2]) || last.body), 300), wakeOnUpdate: false };
 }
+// 같은 실행에서 후속 카드를 만들고 '사람 작업 대기' 로 멈춘 경우, 사람이 하라는 일이 대개 그 후속 카드다
+// (수정 카드 병합 → 다시 시도). 후속 카드는 에픽이 이어서 처리하므로 사람을 기다리지 않고 그 카드 완료를 기다린다.
+// 카드에 코멘트가 달려도 깨는 것은 그대로 둔다. 후속 카드가 여럿이면 첫 장만 기다리고, 깨어난 뒤 남은 것은 에이전트가 다시 판단한다.
+function parkOnFollowups(park, createdKeys, nowMs) {
+  const keys = (createdKeys || []).filter((k) => /^[A-Z][A-Z0-9]*-\d+$/.test(k));
+  if (!park || park.kind !== "needs-human" || !keys.length) return park;
+  const now = nowMs == null ? Date.now() : nowMs;
+  return {
+    kind: "wait", waitFor: keys[0], until: now + PARK_WAIT_FOR_FALLBACK_MS, wakeOnUpdate: true,
+    reason: clip(`후속 카드 ${keys.join("·")} 완료 대기 — ${park.reason || ""}`, 300),
+  };
+}
 // 대기 표시가 없어도, 선택지(DECISION) 없이 '담당자 결정 필요' 로만 끝난 실패는 사람 작업 대기로 본다 —
 // 그대로 실패로 두면 자동 결정이 작동하지 못한 채 에픽 전체가 멈춘다. 선택지가 있으면 종전대로 결정 알림으로 간다.
 const FAIL_LINE_RE = /^[\s*`>-]*(REWORK_FAILED|FAILED|PR_NOT_CREATED)\s*:\s*(.+?)[\s*`]*$/;
@@ -1596,7 +1608,7 @@ module.exports = {
   EPIC_CONFLICT_MIN_DEFAULT, EPIC_CONFLICT_MIN_LIMIT, clampConflictMin, isConflicting, conflictingPRs, shouldAutoResolveConflict,
   isBehind, behindPRs, isBehindMergeError, BEHIND_UPDATE_MAX, unreviewedPRs, UNREVIEWED_REVIEW_MAX,
   REVIEW_SUPERSEDED_CI, REVIEW_SUPERSEDED_CONFLICT, REVIEW_SUPERSEDED_STALE, supersededBody,
-  parseParkMarker, parkFromOutput, mergeHoldFor, MERGE_HOLD_MAX_MIN, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
+  parseParkMarker, parkFromOutput, parkOnFollowups, mergeHoldFor, MERGE_HOLD_MAX_MIN, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
   parseAgentRequests, FOLLOWUP_MAX_PER_CARD, epicDigest,
   runIdOfCheckUrl, preexistingFailures, ciWithBaseline,
   approvalOf, approvalNeedsCommitTime, isTransientGhError,

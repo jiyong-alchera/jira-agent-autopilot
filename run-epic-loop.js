@@ -317,7 +317,7 @@ function readFollowups(key) { try { return JSON.parse(fs.readFileSync(followupFi
 async function createFollowups(key, reqs) {
   const done = readFollowups(key);
   const fresh = reqs.filter((f) => !done.some((d) => d.title === f.title)).slice(0, Math.max(0, lib.FOLLOWUP_MAX_PER_CARD - done.length));
-  if (!fresh.length) return;
+  if (!fresh.length) return [];
   const src = await jira("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=project,issuetype,labels,assignee`);
   const f = src.fields || {};
   const labels = (f.labels || []).filter((l) => l.startsWith(lib.REPO_LABEL_PREFIX));
@@ -337,6 +337,7 @@ async function createFollowups(key, reqs) {
   log(`${key} 후속 카드 생성: ${made.join(", ")}`);
   history(key, "followup", { created: made });
   await slack(`🧩 [${EPIC_KEY}] ${key} — 후속 카드 ${made.length}장을 만들었습니다: ${fresh.map((r, i) => `${made[i]} ${r.title}`).join(" · ")}`);
+  return made;
 }
 async function cancelRuns(key, reqs) {
   const allowed = new Set(epicRepos.map((r) => ownerRepo(r.url)));
@@ -346,9 +347,15 @@ async function cancelRuns(key, reqs) {
     log(`${key} 실행 취소 요청 ${c.repo}#${c.runId}: ${err ? `실패 — ${err}` : "취소함"}`);
   }
 }
+// 카드별 '마지막 실행에서 새로 만든' 후속 카드 — 같은 실행의 사람 작업 대기를 그 카드 완료 대기로 바꾸는 데 쓴다(lib.parkOnFollowups).
+const LAST_FOLLOWUPS = new Map();
 async function handleAgentRequests(key, out) {
   const req = lib.parseAgentRequests(out);
-  if (req.followups.length) await createFollowups(key, req.followups).catch((e) => log(`${key} 후속 카드 생성 실패: ${e.message}`));
+  LAST_FOLLOWUPS.delete(key);
+  if (req.followups.length) {
+    const made = await createFollowups(key, req.followups).catch((e) => { log(`${key} 후속 카드 생성 실패: ${e.message}`); return []; });
+    if (made && made.length) LAST_FOLLOWUPS.set(key, made);
+  }
   if (req.cancels.length) await cancelRuns(key, req.cancels).catch((e) => log(`${key} 실행 취소 실패: ${e.message}`));
 }
 function runScript(script, args, env) {
@@ -551,7 +558,10 @@ async function stepAdopt(task) {
 // 카드별 마지막 에이전트 출력 — approve 처럼 직접 에이전트를 돌리지 않은 단계에서도 대기 표시(WAIT_UNTIL·NEEDS_HUMAN)를 읽는다.
 const LAST_OUT = new Map();
 const PARK_HUMAN_MIN = lib.clampParkHumanMin(process.env.EPIC_PARK_HUMAN_RECHECK_MIN);
-const parkOf = (key, out) => lib.parkFromOutput(out != null ? out : LAST_OUT.get(key), Date.now(), { humanRecheckMin: PARK_HUMAN_MIN });
+const parkOf = (key, out) => {
+  const now = Date.now();
+  return lib.parkOnFollowups(lib.parkFromOutput(out != null ? out : LAST_OUT.get(key), now, { humanRecheckMin: PARK_HUMAN_MIN }), LAST_FOLLOWUPS.get(key), now);
+};
 async function stepBuild(task) {
   const e = await taskEnv(task.key);
   e.REVIEW_LOOP_AFTER = "1";                                        // PR 생성 후 '승인까지 리뷰 루프'로 이어짐

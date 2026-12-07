@@ -1325,3 +1325,19 @@ test("mergeHoldFor: 다른 카드가 기다리는 선행 카드가 병합 대기
   assert.equal(lib.mergeHoldFor("PHYS-643", new Map(), ["PHYS-618"]), null);
   assert.ok(lib.MERGE_HOLD_MAX_MIN > 0);
 });
+
+test("parkOnFollowups: 같은 실행에서 후속 카드를 만들고 사람 작업 대기로 멈추면 그 후속 카드 완료를 기다린다", () => {
+  const human = { kind: "needs-human", until: 5, reason: "수정 카드 병합 뒤 Release 다시 돌려 주세요", wakeOnUpdate: true };
+  const p = lib.parkOnFollowups(human, ["AML-519", "AML-520"], 1000);
+  assert.equal(p.kind, "wait");
+  assert.equal(p.waitFor, "AML-519");
+  assert.equal(p.wakeOnUpdate, true);           // 사람이 코멘트를 달아도 여전히 깬다
+  assert.ok(p.until > 1000 + 3600000);          // 시각은 안전장치(후속 카드 완료가 먼저 깨운다)
+  assert.match(p.reason, /AML-519·AML-520 완료 대기 — 수정 카드 병합 뒤/);
+  // 후속 카드가 없거나 사람 대기가 아니면 그대로
+  assert.equal(lib.parkOnFollowups(human, [], 1000), human);
+  assert.equal(lib.parkOnFollowups(human, undefined, 1000), human);
+  const wait = { kind: "wait", until: 9, reason: "CI", wakeOnUpdate: false };
+  assert.equal(lib.parkOnFollowups(wait, ["AML-519"], 1000), wait);
+  assert.equal(lib.parkOnFollowups(null, ["AML-519"], 1000), null);
+});
