@@ -1569,7 +1569,8 @@ function epicCardRetry(cfg, projectId, epicKey, card, skip) {
     || (cur.current && cur.current.key === card ? { key: card, step: cur.step, status: "failed" } : null);
   if (!w || !w.step) return { ok: false, message: `${card} 는 ${epicKey} 실행에서 멈춘 카드가 아닙니다.` };
   if (cur.running) {
-    if (w.status !== "failed") return { ok: false, message: `${card} 는 지금 ${w.step} 단계를 진행 중입니다.` };
+    if (w.status === "waiting" && skip) return { ok: false, message: `${card} 는 대기 중입니다 — 건너뛰기 없이 다시 시도만 할 수 있습니다.` };
+    if (!["failed", "waiting"].includes(w.status)) return { ok: false, message: `${card} 는 지금 ${w.step} 단계를 진행 중입니다.` };
     if (skip && !lib.nextEpicStep(w.step)) return { ok: false, message: `${card} 는 마지막 단계(${w.step})라 건너뛸 수 없습니다.` };
     let list = [];
     try { list = JSON.parse(fs.readFileSync(epicCardReqPath(cfg, epicKey), "utf8")); } catch {}

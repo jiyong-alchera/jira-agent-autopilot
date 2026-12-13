@@ -1283,7 +1283,8 @@ test("parseParkMarker: WAIT_FOR 는 선행 카드 키를 읽고, 시각은 못 �
   assert.equal(p.kind, "wait");
   assert.equal(p.waitFor, "PHYS-618");
   assert.equal(p.reason, "#574 가 develop 에 병합된 뒤 시작");
-  assert.ok(p.until > now + 3600000, "안전장치 시각은 넉넉히");
+  assert.equal(p.until, now + 30 * 60000, "선행 카드 완료를 못 알아채도 30분 뒤 다시 본다");
+  assert.equal(p.wakeOnUpdate, true, "카드에 코멘트가 달리면 바로 깬다");
   const bad = lib.parseParkMarker("WAIT_FOR: 언젠가", now);
   assert.equal(bad.waitFor, undefined);
   assert.equal(bad.kind, "wait");
@@ -1332,7 +1333,7 @@ test("parkOnFollowups: 같은 실행에서 후속 카드를 만들고 사람 작
   assert.equal(p.kind, "wait");
   assert.equal(p.waitFor, "AML-519");
   assert.equal(p.wakeOnUpdate, true);           // 사람이 코멘트를 달아도 여전히 깬다
-  assert.ok(p.until > 1000 + 3600000);          // 시각은 안전장치(후속 카드 완료가 먼저 깨운다)
+  assert.equal(p.until, 1000 + 30 * 60000);     // 시각은 안전장치(후속 카드 완료가 먼저 깨운다)
   assert.match(p.reason, /AML-519·AML-520 완료 대기 — 수정 카드 병합 뒤/);
   // 후속 카드가 없거나 사람 대기가 아니면 그대로
   assert.equal(lib.parkOnFollowups(human, [], 1000), human);

@@ -597,10 +597,10 @@ function epicBlockedReason(tasks, cfg) {
 const PARK_WAIT_MIN_MS = 5 * 60000;
 const PARK_WAIT_MAX_MS = 24 * 3600000;
 const PARK_WAIT_DEFAULT_MS = 30 * 60000;    // 시각을 못 읽으면
-const PARK_HUMAN_RECHECK_MIN_DEFAULT = 360; // 사람 작업 대기 카드를 다시 보는 주기(분)
+const PARK_HUMAN_RECHECK_MIN_DEFAULT = 60;  // 사람 작업 대기 카드를 다시 보는 주기(분)
 const PARK_MAX_DEFAULT = 8;                 // 같은 카드를 대기에서 다시 띄우는 최대 횟수 — 넘으면 실패로(무한 재시도 방지)
 const PARK_LINE_RE = /^[\s*`>-]*(WAIT_UNTIL|WAIT_FOR|NEEDS_HUMAN)\s*:\s*(.+?)[\s*`]*$/;
-const PARK_WAIT_FOR_FALLBACK_MS = 6 * 3600000;   // 선행 카드 완료를 못 알아챌 때(다른 에픽 카드 등) 다시 보는 시각
+const PARK_WAIT_FOR_FALLBACK_MS = 30 * 60000;   // 선행 카드 완료를 못 알아챌 때(다른 에픽 카드 등) 다시 보는 시각
 function clampParkHumanMin(v) {
   const n = parseInt(v, 10);
   return Number.isFinite(n) && n > 0 ? Math.min(Math.max(n, 30), 1440) : PARK_HUMAN_RECHECK_MIN_DEFAULT;
@@ -622,7 +622,7 @@ function parseParkMarker(text, nowMs, opts) {
   if (last.tag === "WAIT_FOR") {
     // 'WAIT_FOR: PHYS-618 — 이유' — 그 카드가 끝나면 러너가 바로 깨운다. 시각은 못 알아챌 때를 위한 안전장치.
     const w = last.body.match(/^([A-Z][A-Z0-9]*-\d+)\b\s*(?:[—–-]+\s*)?(.*)$/);
-    if (w) return { kind: "wait", waitFor: w[1], until: now + PARK_WAIT_FOR_FALLBACK_MS, reason: clip(mdStrip(w[2] || `선행 카드 ${w[1]} 완료 대기`), 300), wakeOnUpdate: false };
+    if (w) return { kind: "wait", waitFor: w[1], until: now + PARK_WAIT_FOR_FALLBACK_MS, reason: clip(mdStrip(w[2] || `선행 카드 ${w[1]} 완료 대기`), 300), wakeOnUpdate: true };
     return { kind: "wait", until: now + PARK_WAIT_DEFAULT_MS, reason: clip(mdStrip(last.body), 300), wakeOnUpdate: false };
   }
   if (last.tag === "NEEDS_HUMAN") {
