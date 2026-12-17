@@ -3,7 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const C = require("./console");
 
-const MANIFEST_VERSION = "1.1";
+const MANIFEST_VERSION = "1.2";
 const WAIT_MAX_S = 600;
 
 function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, baseUrl = "" }) {
@@ -18,6 +18,18 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
   });
 
   app.get("/console", (req, res) => res.sendFile(path.join(publicDir, "console.html")));
+
+  // 끝난 답 하나를 읽기 전용 HTML 로 — 화면 조작형 에이전트가 일반 텍스트 응답을 못 읽는 경우가 있어 문단 <p> 로 낸다.
+  app.get("/console/answer/:id", (req, res) => {
+    const found = hub.getTurn(req.params.id);
+    if (!found) return res.status(404).type("html").send("<p>요청을 찾을 수 없습니다</p>");
+    const t = found.turn;
+    const esc = (x) => String(x || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    const body = String(t.answer || t.error || (t.status === "running" ? "(아직 실행 중입니다)" : "(답 없음)")).split(/\n{2,}/).map((p) => `<p>${esc(p)}</p>`).join("\n");
+    res.type("html").send(`<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>답 · ${esc(t.id)}</title>
+<style>body{font:16px/1.6 -apple-system,"Apple SD Gothic Neo",sans-serif;max-width:860px;margin:24px auto;padding:0 16px}p{white-space:pre-wrap;word-break:break-word}.meta{color:#666;font-size:14px}</style></head>
+<body><h1 style="font-size:18px">최종 답</h1><p class="meta" id="answer-meta">상태: ${esc(C.STATUS_LABEL[t.status] || t.status)} · 요청 ID ${esc(t.id)}</p><p class="meta" id="answer-request">요청: ${esc(t.text)}</p><main id="answer-body">${body}</main><p class="meta" id="answer-end">— 답 끝 · 요청 ID ${esc(t.id)}</p></body></html>`);
+  });
 
   app.get("/api/console/manifest", (req, res) => {
     const host = baseUrl || `${req.protocol}://${req.get("host")}`;

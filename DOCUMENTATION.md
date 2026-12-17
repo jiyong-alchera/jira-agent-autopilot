@@ -713,6 +713,7 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | POST | `/api/jira/issue/:key/comment` | 카드에 답변 코멘트 작성(옵션: `replyTo` 인용 답글, `claude-answered` 라벨 추가) |
 | GET / POST | `/api/env` | env 읽기/쓰기 (`?repo=<name>` 시 repo 전용 env, 없으면 프로젝트 공통; 저장 시 `.bak` 백업) |
 | GET | `/console` | **오토파일럿 콘솔 화면** — 대화로 오토파일럿을 제어하는 단독 페이지(사람·화면 조작형 에이전트 앱 공용). `?c=<대화ID>` · `?session=<Claude 세션ID>` · `?token=`. 요소 ID 규격은 [7.6](#76-오토파일럿-콘솔--대화로-제어-에이전트-앱-연동) |
+| GET | `/console/answer/:id` | 끝난 답 하나를 읽기 전용 HTML 로(문단 `<p>`, `#answer-body`) — 일반 텍스트 응답을 못 읽는 화면 조작형 에이전트용 |
 | GET | `/api/console/manifest` | 콘솔 **연동 규격**(JSON) — 화면 요소 ID(`ui`)·HTTP 규격(`http`)·엔진 목록·인증 방식. 새 에이전트 앱은 이것만 읽고 붙는다. 규격을 바꾸면 `version` 을 올린다 |
 | POST | `/api/console/send` | 콘솔에 명령 보내기. body `{text, conversation?, session?, backend?, wait?}` — `conversation` 없으면 새 대화, `session` 이면 그 Claude 로컬 세션을 이어받음. `wait`(초, 최대 600) 동안 끝나기를 기다린다. 응답 `{conversation, turn}`, `?format=text` 면 「상태 · 요청 ID」 한 줄 + 답 본문(일반 텍스트). 실행 중인 대화에 보내면 409(`turnId`) |
 | GET | `/api/console/turns/:id` | 요청 하나의 상태·답. `?wait=초` · `?format=text` · `?events=1`(실행 과정 포함) |
@@ -1073,7 +1074,7 @@ tail -f loop-plan.log loop-build.log
 
 **에이전트 앱 연동 규격**
 
-- *화면 조작형*(Muse 처럼 브라우저를 보고 누르는 앱): `/console` 의 고정 요소만 쓰면 된다 — `#console-input`(명령 입력) → `#console-send`(보내기, 실행 중엔 눌리지 않음) → `#console-status` 의 `data-status` 가 `running` 이 아니게 되면 `#console-answer`(최종 답, 일반 텍스트)를 읽는다. 답은 빈 줄 기준 문단으로 나뉘어 있고, 길면 `#console-answer-text`(답 전체를 텍스트로 열기)로 잘림 없이 읽는다. 지금 열린 대화는 `#console-current`(제목 · 상태 · 대화 ID). 답 끝 `#console-done-mark` 에 「— 완료 · 요청 ID …」, 실패면 `#console-error` 와 `#console-retry`(다시 보내기). 상태는 색이 아니라 글자(대기/실행 중/완료/실패/중단됨)로, 시작 시각·경과 시간과 함께 보인다. 새로고침해도 주소의 `?c=` 로 같은 대화가 열린다.
+- *화면 조작형*(Muse 처럼 브라우저를 보고 누르는 앱): `/console` 의 고정 요소만 쓰면 된다 — `#console-input`(명령 입력) → `#console-send`(보내기, 실행 중엔 눌리지 않음) → `#console-status` 의 `data-status` 가 `running` 이 아니게 되면 `#console-answer`(최종 답, 일반 텍스트)를 읽는다. 답은 빈 줄 기준 문단으로 나뉘어 있고, 길면 `#console-answer-text`(답 전체를 텍스트로 열기 → 읽기 전용 페이지 `/console/answer/<요청ID>`, 본문 `#answer-body` 에 문단 `<p>`)로 잘림 없이 읽는다. 40자 이하 짧은 답은 `#console-answer-summary` 에 「짧은 답 — 최종 답은 「…」 입니다」 문장으로도 보인다(한두 글자 노드는 화면 읽기 목록에서 빠지는 경우가 있음). 지금 열린 대화는 `#console-current`(제목 · 상태 · 대화 ID). 답 끝 `#console-done-mark` 에 「— 완료 · 요청 ID …」, 실패면 `#console-error` 와 `#console-retry`(다시 보내기). 상태는 색이 아니라 글자(대기/실행 중/완료/실패/중단됨)로, 시작 시각·경과 시간과 함께 보인다. 새로고침해도 주소의 `?c=` 로 같은 대화가 열린다.
 - *HTTP 호출형*: `POST /api/console/send?format=text` 에 `{"text":"…","wait":180}` 을 보내면 끝난 답이 일반 텍스트로 온다. 이어 묻기는 응답의 `conversation` 을 넣는다. 긴 일은 `wait` 없이 보내고 `GET /api/console/turns/<id>?wait=60&format=text` 로 받는다.
 - 화면 요소 ID 와 HTTP 경로는 manifest 의 `version` 으로 묶인 약속이다. 바꾸면 버전을 올리고 이 절과 테스트(`test/console.test.js` — 화면 파일에 규격 ID 가 다 있는지 검사)를 함께 고친다.
 

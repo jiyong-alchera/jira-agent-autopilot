@@ -57,7 +57,7 @@
     <a href="/" class="hint">대시보드로</a>
   </header>
 
-  <div class="hint">지금 대화: <strong id="console-current">새 대화</strong></div>
+  <div class="hint">지금 대화: <strong id="console-current">불러오는 중…</strong></div>
   <div id="console-warning" class="card warnbox" hidden></div>
 
   <section class="card" aria-label="명령 입력">
@@ -79,6 +79,7 @@
     </div>
     <h2 id="console-answer-title" style="font-size:15px;margin:12px 0 0">최종 답</h2>
     <p id="console-request" class="request" hidden></p>
+    <p id="console-answer-summary" class="request" hidden></p>
     <div id="console-answer" role="region" aria-labelledby="console-answer-title" aria-live="polite"><p>(아직 보낸 명령이 없습니다)</p></div>
     <div class="hint" id="console-answer-meta" hidden><span id="console-answer-length"></span> · <a id="console-answer-text" href="#" target="_blank" rel="noopener">답 전체를 텍스트로 열기</a></div>
     <div id="console-error" hidden></div>
@@ -151,11 +152,15 @@
     const box = $("console-answer"); box.innerHTML = "";
     for (const para of String(text).split(/\n{2,}/)) { const p = document.createElement("p"); p.textContent = para; box.appendChild(p); }
     box.setAttribute("aria-label", "최종 답: " + String(text).slice(0, 300));
+    const sum = $("console-answer-summary");
+    const short = doneTurn && String(text).trim().length <= 40;
+    sum.hidden = !short;
+    sum.textContent = short ? `짧은 답 — 최종 답은 「${String(text).trim()}」 입니다` : "";
     const meta = $("console-answer-meta");
     meta.hidden = !doneTurn;
     if (doneTurn) {
       $("console-answer-length").textContent = `답 ${String(doneTurn.answer || "").length}자`;
-      $("console-answer-text").href = withTok(`/api/console/turns/${encodeURIComponent(doneTurn.id)}?format=text`);
+      $("console-answer-text").href = withTok(`/console/answer/${encodeURIComponent(doneTurn.id)}`);
     }
   }
 
@@ -203,7 +208,10 @@
     const i = state.turns.findIndex((x) => x.id === t.id);
     if (i >= 0) state.turns[i] = { ...state.turns[i], ...t }; else state.turns.push(t);
     if (!state.current || state.current.id === t.id) renderTurn(state.turns[i >= 0 ? i : state.turns.length - 1]);
-    if (t.status !== "running") loadSessions().catch(() => {});
+    if (t.status !== "running") {
+      if (state.conv) $("console-current").textContent = `${state.conv.title} · ${t.statusLabel} · 대화 ID ${state.conv.id}`;
+      loadSessions().catch(() => {});
+    }
   }
 
   async function loadConversation(id, { keepLog = false } = {}) {
@@ -311,7 +319,7 @@
       await loadBackends();
       if (qs.get("c")) await loadConversation(qs.get("c"));
       else if (qs.get("session")) { const j = await api("POST", "/api/console/conversations", { session: qs.get("session") }); await loadConversation(j.conversation.id); }
-      else { renderTurn(null); await loadSessions(); }
+      else { renderTurn(null); $("console-current").textContent = "새 대화"; await loadSessions(); }
     } catch (e) { alertBox(`불러오지 못했습니다: ${e.message}`); try { await loadSessions(); } catch {} }
   })();
 })();
