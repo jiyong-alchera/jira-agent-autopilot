@@ -11,9 +11,9 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
   const waitSec = (v) => Math.max(0, Math.min(WAIT_MAX_S, parseInt(v, 10) || 0));
   const wantsText = (req) => String(req.query.format || "").toLowerCase() === "text";
 
-  // 토큰이 설정된 경우에만 확인(기본은 열려 있음). 화면은 ?token= 으로 받아 API 호출에 붙인다.
+  // 토큰이 설정되면 이 PC 에서 바로 연 요청만 토큰 없이 통과. 원격 화면은 ?token= 으로 받아 API 호출에 붙인다.
   app.use(["/api/console", "/console"], (req, res, next) => {
-    if (C.checkToken(token, req)) return next();
+    if (C.checkAccess(token, req)) return next();
     res.status(401).json({ ok: false, message: "콘솔 토큰이 필요합니다(Authorization: Bearer <token> 또는 ?token=)" });
   });
 

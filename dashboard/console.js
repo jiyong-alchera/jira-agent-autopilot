@@ -495,12 +495,48 @@ function turnAsText(t) {
   return `${head}\n\n${body}${err}\n`;
 }
 
+const sameSecret = (a, b) => {
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
 // 토큰 확인. token 이 비어 있으면 누구나 통과(기본).
 function checkToken(token, req) {
   if (!token) return true;
   const h = String((req.headers && req.headers.authorization) || "");
-  if (h === `Bearer ${token}`) return true;
-  return String((req.query && req.query.token) || "") === token;
+  const m = /^Bearer\s+(\S+)\s*$/i.exec(h);
+  if (m && sameSecret(m[1], token)) return true;
+  const q = req.query && req.query.token;
+  return typeof q === "string" && q !== "" && sameSecret(q, token);
+}
+
+// CONSOLE_TOKEN 이 우선, 없으면 토큰 파일(기본 ~/.autopilot-console-token, 권한 600 으로 둔다).
+const DEFAULT_TOKEN_FILE = path.join(os.homedir(), ".autopilot-console-token");
+function loadConsoleToken({ env = process.env, file } = {}) {
+  if (env.CONSOLE_TOKEN) return String(env.CONSOLE_TOKEN).trim();
+  const f = file || env.CONSOLE_TOKEN_FILE || DEFAULT_TOKEN_FILE;
+  try { return fs.readFileSync(f, "utf8").trim(); } catch { return ""; }
+}
+
+// tailscale serve 같은 역방향 프록시를 거친 요청. 프록시는 127.0.0.1 로 붙으므로 주소만으로는 못 가린다.
+const PROXY_HEADERS = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip"];
+function isProxied(req) {
+  const h = req.headers || {};
+  return PROXY_HEADERS.some((k) => h[k] != null) || Object.keys(h).some((k) => k.startsWith("tailscale-"));
+}
+
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+// 이 PC 의 브라우저가 프록시 없이 바로 연 요청 — 로컬 콘솔 화면은 토큰 없이 쓴다.
+function isDirectLocal(req) {
+  const addr = (req.socket && req.socket.remoteAddress) || "";
+  if (!LOOPBACK.has(addr) || isProxied(req)) return false;
+  const host = String((req.headers && req.headers.host) || "").toLowerCase().replace(/:\d+$/, "");
+  return LOCAL_HOSTS.has(host);
+}
+
+function checkAccess(token, req) {
+  return isDirectLocal(req) || checkToken(token, req);
 }
 
 module.exports = {
@@ -509,4 +545,5 @@ module.exports = {
   makeClaudeAdapter, makeCommandAdapter,
   encodeProjectDir, sessionInfo, listLocalSessions, findLocalSession,
   ConsoleHub, manifest, turnAsText, checkToken,
+  loadConsoleToken, isProxied, isDirectLocal, checkAccess,
 };

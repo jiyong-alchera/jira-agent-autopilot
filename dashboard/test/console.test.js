@@ -199,6 +199,30 @@ test("manifest 는 화면·HTTP 규격과 엔진 목록을 담고, 토큰은 설
   assert.strictEqual(C.checkToken("k", { headers: {}, query: { token: "k" } }), true);
 });
 
+test("콘솔 토큰: 이 PC 직접 접속만 토큰 없이 통과, 프록시를 거치면 Bearer 토큰이 있어야 한다", () => {
+  const req = (over = {}) => ({ socket: { remoteAddress: "127.0.0.1" }, headers: { host: "localhost:4317" }, query: {}, ...over });
+  assert.strictEqual(C.checkAccess("k", req()), true);
+  assert.strictEqual(C.checkAccess("k", req({ headers: { host: "127.0.0.1:4317" } })), true);
+  assert.strictEqual(C.checkAccess("k", req({ socket: { remoteAddress: "192.168.0.9" } })), false);
+  const viaTs = { host: "mac.tail1234.ts.net", "x-forwarded-for": "100.64.0.2", "tailscale-user-login": "a@b" };
+  assert.strictEqual(C.isProxied(req({ headers: viaTs })), true);
+  assert.strictEqual(C.checkAccess("k", req({ headers: viaTs })), false);
+  assert.strictEqual(C.checkAccess("k", req({ headers: { host: "localhost:4317", "x-forwarded-for": "100.64.0.2" } })), false);
+  assert.strictEqual(C.checkAccess("k", req({ headers: { ...viaTs, authorization: "Bearer wrong" } })), false);
+  assert.strictEqual(C.checkAccess("k", req({ headers: { ...viaTs, authorization: "Bearer k" } })), true);
+  assert.strictEqual(C.checkToken("k", { headers: {}, query: { token: ["k"] } }), false);
+});
+
+test("콘솔 토큰은 CONSOLE_TOKEN 이 우선이고 없으면 토큰 파일을 읽는다", () => {
+  const f = path.join(os.tmpdir(), `console-token-${process.pid}`);
+  fs.writeFileSync(f, "from-file\n");
+  try {
+    assert.strictEqual(C.loadConsoleToken({ env: { CONSOLE_TOKEN: "from-env" }, file: f }), "from-env");
+    assert.strictEqual(C.loadConsoleToken({ env: {}, file: f }), "from-file");
+    assert.strictEqual(C.loadConsoleToken({ env: {}, file: f + ".none" }), "");
+  } finally { fs.unlinkSync(f); }
+});
+
 test("화면 파일에 규격의 요소 ID 가 모두 있다", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "public", "console.html"), "utf8");
   for (const sel of Object.keys(C.UI_CONTRACT.elements)) assert.ok(html.includes(`id="${sel.slice(1)}"`), sel);

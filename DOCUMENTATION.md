@@ -885,7 +885,7 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | 대시보드 주소 | `DASHBOARD_URL` | (대시보드가 주입) | 루프가 REST 탐지(`/api/detect`)를 호출할 백엔드 주소. 비면 claude 탐지 사용 |
 | 라이브 리로드 끄기 | `DASHBOARD_NO_LIVERELOAD` | (없음) | `1` 이면 대시보드 라이브 리로드 비활성화 |
 | 대시보드 수신 주소 | `HOST` | (없음=모든 주소) | `127.0.0.1` 이면 이 PC 에서만 접속. 비우면 사내망에서도 접속된다 |
-| 콘솔 토큰 | `CONSOLE_TOKEN` | (없음) | 설정하면 `/console`·`/api/console/*` 에 토큰 필요(`Authorization: Bearer` 또는 `?token=`). 비우면 인증 없음 |
+| 콘솔 토큰 | `CONSOLE_TOKEN` · `CONSOLE_TOKEN_FILE` | 토큰 파일 `~/.autopilot-console-token` | `CONSOLE_TOKEN` 이 우선, 없으면 토큰 파일(권한 600)을 서버 시작 때 읽는다. 토큰이 있으면 `/console`·`/api/console/*` 에 토큰 필요(`Authorization: Bearer` 또는 `?token=`, 없거나 틀리면 401). 단 **이 PC 에서 프록시 없이 바로 연 요청**(루프백 주소 · Host 가 localhost/127.0.0.1 · `X-Forwarded-*`/`Tailscale-*` 헤더 없음)은 토큰 없이 통과해 로컬 콘솔 화면이 그대로 열린다. **프록시를 거친 요청**(tailscale serve 등)은 경로와 관계없이 모든 API·화면에 토큰이 있어야 하고, 토큰이 설정되지 않았으면 전부 401. 토큰 파일을 바꾸면 대시보드를 다시 시작해야 반영 |
 | 콘솔 범용 엔진 명령 | `CONSOLE_COMMAND` | (없음) | `command` 엔진으로 쓸 CLI. `{prompt}` 가 있으면 그 자리에, 없으면 표준입력으로 넘긴다(예: `codex exec {prompt}`) |
 | 콘솔 모델 | `CONSOLE_MODEL` | (없음=claude 기본) | 콘솔 `claude` 엔진에 넘길 `--model` |
 | 콘솔 claude 실행 파일 | `CONSOLE_CLAUDE_BIN` | `claude` | 콘솔 `claude` 엔진의 실행 파일 경로 |
@@ -1078,7 +1078,7 @@ tail -f loop-plan.log loop-build.log
 - *HTTP 호출형*: `POST /api/console/send?format=text` 에 `{"text":"…","wait":180}` 을 보내면 끝난 답이 일반 텍스트로 온다. 이어 묻기는 응답의 `conversation` 을 넣는다. 긴 일은 `wait` 없이 보내고 `GET /api/console/turns/<id>?wait=60&format=text` 로 받는다.
 - 화면 요소 ID 와 HTTP 경로는 manifest 의 `version` 으로 묶인 약속이다. 바꾸면 버전을 올리고 이 절과 테스트(`test/console.test.js` — 화면 파일에 규격 ID 가 다 있는지 검사)를 함께 고친다.
 
-**바깥에서 쓰기**: 서버는 기본으로 모든 주소에서 받으므로 같은 사내망에서는 `http://<이 PC IP>:4317/console` 로 열린다. 회사 밖 인터넷에서는 공유기 포트 개방이나 터널(Cloudflare Tunnel · Tailscale 등)이 따로 필요하다. 휴대폰 → 에이전트 앱(Muse 모바일) → 이 PC 의 에이전트 앱이 브라우저로 콘솔 조작 → 답을 휴대폰으로 전달하는 흐름도 같은 규격을 쓴다.
+**바깥에서 쓰기**: 서버는 기본으로 모든 주소에서 받으므로 같은 사내망에서는 `http://<이 PC IP>:4317/console` 로 열린다. 회사 밖 인터넷에서는 공유기 포트 개방이나 터널(Cloudflare Tunnel · Tailscale 등)이 따로 필요하다. Tailscale 로 열 때는 `tailscale serve --bg --https=443 http://127.0.0.1:4317` 로 **tailnet 안(MagicDNS 이름의 HTTPS)에만** 노출하고 Funnel(공개 인터넷)은 쓰지 않는다. serve 를 거친 요청은 프록시 헤더로 구분돼 모든 경로에 `Authorization: Bearer <토큰>`(토큰 파일 값)이 필요하다. 휴대폰 → 에이전트 앱(Muse 모바일) → 이 PC 의 에이전트 앱이 브라우저로 콘솔 조작 → 답을 휴대폰으로 전달하는 흐름도 같은 규격을 쓴다.
 
 **보안 스위치(기본 꺼짐)**: `HOST=127.0.0.1` 이면 이 PC 에서만 열린다. `CONSOLE_TOKEN=<값>` 이면 콘솔 화면·API 에 `Authorization: Bearer <값>` 또는 `?token=<값>` 이 필요하다(화면은 처음 한 번 `?token=` 으로 열면 브라우저에 기억). 둘 다 비우면 **같은 네트워크의 누구나 이 PC 사용자 권한으로 엔진을 실행시킬 수 있다** — [10. 보안](#10-보안).
 

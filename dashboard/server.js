@@ -13,6 +13,13 @@ const monitorLib = require("./lib-monitor");
 const dockerLib = require("./lib-docker");
 
 const app = express();
+// 콘솔 토큰. 프록시(tailscale serve)를 거친 요청은 경로와 관계없이 토큰이 있어야 하고, 토큰이 없으면 막는다.
+const consoleAuth = require("./console");
+const CONSOLE_TOKEN = consoleAuth.loadConsoleToken();
+app.use((req, res, next) => {
+  if (!consoleAuth.isProxied(req) || (CONSOLE_TOKEN && consoleAuth.checkToken(CONSOLE_TOKEN, req))) return next();
+  res.status(401).json({ ok: false, message: "토큰이 필요합니다(Authorization: Bearer <token>)" });
+});
 app.use(express.json({ limit: "25mb" })); // 이미지(base64) 첨부 페이로드 허용
 
 const PORT = process.env.PORT || 4317;
@@ -2442,7 +2449,6 @@ app.post("/api/cleanup/run", async (req, res) => {
 
 // 오토파일럿 콘솔 — 대화로 오토파일럿을 제어(사람·에이전트 앱 공용). 규격: GET /api/console/manifest
 const consoleRoutes = require("./console-routes");
-const CONSOLE_TOKEN = process.env.CONSOLE_TOKEN || "";
 const consoleApp = consoleRoutes.createConsole({ scriptsDir: SCRIPTS_DIR, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "console") });
 consoleRoutes.mountConsole(app, { hub: consoleApp.hub, publicDir: path.join(ROOT, "public"), token: CONSOLE_TOKEN, sessionsOpts: consoleApp.sessionsOpts });
 
@@ -2453,7 +2459,7 @@ app.use(express.static(path.join(ROOT, "public")));
 const HOST = process.env.HOST || "";
 app.listen(PORT, ...(HOST ? [HOST] : []), () => {
   console.log(`\n  Jira→Claude 대시보드: http://localhost:${PORT}${HOST ? ` (수신 주소 ${HOST})` : " (모든 주소에서 수신)"}`);
-  console.log(`  오토파일럿 콘솔: http://localhost:${PORT}/console${CONSOLE_TOKEN ? " (토큰 필요)" : ""}`);
+  console.log(`  오토파일럿 콘솔: http://localhost:${PORT}/console${CONSOLE_TOKEN ? " (원격은 토큰 필요, 이 PC 는 토큰 없이)" : ""}`);
   console.log(`  스크립트 위치: ${SCRIPTS_DIR}`);
   console.log(`  프로젝트: ${listProjects().length}개`);
   // 구버전 루프 자동 교체: 실행 중이지만 버전 마커가 현재와 다르면(=구버전/마커 없음) 신버전으로 재시작
