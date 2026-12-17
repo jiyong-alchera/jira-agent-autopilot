@@ -3,7 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const C = require("./console");
 
-const MANIFEST_VERSION = "1";
+const MANIFEST_VERSION = "1.1";
 const WAIT_MAX_S = 600;
 
 function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, baseUrl = "" }) {

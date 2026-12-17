@@ -1073,7 +1073,7 @@ tail -f loop-plan.log loop-build.log
 
 **에이전트 앱 연동 규격**
 
-- *화면 조작형*(Muse 처럼 브라우저를 보고 누르는 앱): `/console` 의 고정 요소만 쓰면 된다 — `#console-input`(명령 입력) → `#console-send`(보내기, 실행 중엔 눌리지 않음) → `#console-status` 의 `data-status` 가 `running` 이 아니게 되면 `#console-answer`(최종 답, 일반 텍스트)를 읽는다. 답 끝 `#console-done-mark` 에 「— 완료 · 요청 ID …」, 실패면 `#console-error` 와 `#console-retry`(다시 보내기). 상태는 색이 아니라 글자(대기/실행 중/완료/실패/중단됨)로, 시작 시각·경과 시간과 함께 보인다. 새로고침해도 주소의 `?c=` 로 같은 대화가 열린다.
+- *화면 조작형*(Muse 처럼 브라우저를 보고 누르는 앱): `/console` 의 고정 요소만 쓰면 된다 — `#console-input`(명령 입력) → `#console-send`(보내기, 실행 중엔 눌리지 않음) → `#console-status` 의 `data-status` 가 `running` 이 아니게 되면 `#console-answer`(최종 답, 일반 텍스트)를 읽는다. 답은 빈 줄 기준 문단으로 나뉘어 있고, 길면 `#console-answer-text`(답 전체를 텍스트로 열기)로 잘림 없이 읽는다. 지금 열린 대화는 `#console-current`(제목 · 상태 · 대화 ID). 답 끝 `#console-done-mark` 에 「— 완료 · 요청 ID …」, 실패면 `#console-error` 와 `#console-retry`(다시 보내기). 상태는 색이 아니라 글자(대기/실행 중/완료/실패/중단됨)로, 시작 시각·경과 시간과 함께 보인다. 새로고침해도 주소의 `?c=` 로 같은 대화가 열린다.
 - *HTTP 호출형*: `POST /api/console/send?format=text` 에 `{"text":"…","wait":180}` 을 보내면 끝난 답이 일반 텍스트로 온다. 이어 묻기는 응답의 `conversation` 을 넣는다. 긴 일은 `wait` 없이 보내고 `GET /api/console/turns/<id>?wait=60&format=text` 로 받는다.
 - 화면 요소 ID 와 HTTP 경로는 manifest 의 `version` 으로 묶인 약속이다. 바꾸면 버전을 올리고 이 절과 테스트(`test/console.test.js` — 화면 파일에 규격 ID 가 다 있는지 검사)를 함께 고친다.
 

@@ -29,7 +29,8 @@
   #console-status[data-status="running"] { color:var(--warn); border-color:var(--warn); }
   #console-status[data-status="done"] { color:var(--ok); border-color:var(--ok); }
   #console-status[data-status="failed"], #console-status[data-status="canceled"] { color:var(--bad); border-color:var(--bad); }
-  #console-answer { white-space:pre-wrap; word-break:break-word; margin:6px 0 0; font:inherit; user-select:text; }
+  #console-answer { margin:6px 0 0; user-select:text; }
+  #console-answer p { white-space:pre-wrap; word-break:break-word; margin:0 0 8px; }
   #console-done-mark { margin-top:10px; color:var(--muted); font-size:13px; }
   #console-error { color:var(--bad); white-space:pre-wrap; margin-top:8px; }
   .request { color:var(--muted); font-size:13px; white-space:pre-wrap; margin:0 0 6px; }
@@ -56,6 +57,7 @@
     <a href="/" class="hint">대시보드로</a>
   </header>
 
+  <div class="hint">지금 대화: <strong id="console-current">새 대화</strong></div>
   <div id="console-warning" class="card warnbox" hidden></div>
 
   <section class="card" aria-label="명령 입력">
@@ -68,16 +70,17 @@
     </div>
   </section>
 
-  <section class="card" aria-label="최종 답">
+  <section class="card" role="region" aria-label="결과">
     <div class="status-line">
       <span>상태: <span id="console-status" data-status="idle" role="status" aria-live="polite">대기</span></span>
       <span>요청 ID: <span id="console-turn-id">-</span></span>
       <span>시작: <span id="console-started">-</span></span>
       <span>경과: <span id="console-elapsed">-</span></span>
     </div>
-    <h2 style="font-size:15px;margin:12px 0 0">최종 답</h2>
+    <h2 id="console-answer-title" style="font-size:15px;margin:12px 0 0">최종 답</h2>
     <p id="console-request" class="request" hidden></p>
-    <pre id="console-answer" aria-live="polite">(아직 보낸 명령이 없습니다)</pre>
+    <div id="console-answer" role="region" aria-labelledby="console-answer-title" aria-live="polite"><p>(아직 보낸 명령이 없습니다)</p></div>
+    <div class="hint" id="console-answer-meta" hidden><span id="console-answer-length"></span> · <a id="console-answer-text" href="#" target="_blank" rel="noopener">답 전체를 텍스트로 열기</a></div>
     <div id="console-error" hidden></div>
     <div class="row" style="margin-top:8px"><button id="console-retry" type="button" hidden>다시 보내기</button></div>
     <div id="console-done-mark" hidden></div>
@@ -130,7 +133,7 @@
     $("console-cancel").disabled = !running;
     $("console-backend").disabled = !!(state.conv && state.conv.turns);
     $("console-request").hidden = !t; $("console-request").textContent = t ? `요청: ${t.text}` : "";
-    $("console-answer").textContent = !t ? "(아직 보낸 명령이 없습니다)" : (t.answer || (running ? "(실행 중입니다 — 답이 오면 여기에 표시됩니다)" : "(답 없음)"));
+    setAnswer(!t ? "(아직 보낸 명령이 없습니다)" : (t.answer || (running ? "(실행 중입니다 — 답이 오면 여기에 표시됩니다)" : "(답 없음)")), t && !running ? t : null);
     const failed = st === "failed" || st === "canceled";
     $("console-error").hidden = !(failed && t.error); $("console-error").textContent = t && t.error ? `오류: ${t.error}` : "";
     $("console-retry").hidden = !failed;
@@ -141,6 +144,19 @@
     const tick = () => { if (!t) return $("console-elapsed").textContent = "-"; const end = t.endedAt ? Date.parse(t.endedAt) : Date.now(); $("console-elapsed").textContent = fmtDur(end - Date.parse(t.startedAt)); };
     tick();
     if (running) state.timer = setInterval(tick, 1000);
+  }
+
+  // 답을 빈 줄 기준 문단으로 나눠 넣는다 — 화면 읽기 도구가 긴 덩어리 하나를 중간에서 자르지 않게.
+  function setAnswer(text, doneTurn) {
+    const box = $("console-answer"); box.innerHTML = "";
+    for (const para of String(text).split(/\n{2,}/)) { const p = document.createElement("p"); p.textContent = para; box.appendChild(p); }
+    box.setAttribute("aria-label", "최종 답: " + String(text).slice(0, 300));
+    const meta = $("console-answer-meta");
+    meta.hidden = !doneTurn;
+    if (doneTurn) {
+      $("console-answer-length").textContent = `답 ${String(doneTurn.answer || "").length}자`;
+      $("console-answer-text").href = withTok(`/api/console/turns/${encodeURIComponent(doneTurn.id)}?format=text`);
+    }
   }
 
   function renderLog(events) {
@@ -177,7 +193,7 @@
     state.es = es;
     $("console-log-list").innerHTML = ""; $("console-log-count").textContent = "0";
     es.addEventListener("event", (m) => { const d = JSON.parse(m.data); if (d.event) addLog(d.event); });
-    es.addEventListener("answer", (m) => { const d = JSON.parse(m.data); if (state.current && state.current.id === turnId) { state.current.answer = d.text; $("console-answer").textContent = d.text || "(답 없음)"; } });
+    es.addEventListener("answer", (m) => { const d = JSON.parse(m.data); if (state.current && state.current.id === turnId) { state.current.answer = d.text; setAnswer(d.text || "(답 없음)", null); } });
     es.addEventListener("status", (m) => { const d = JSON.parse(m.data); if (d.turn) replaceTurn(d.turn); });
     es.addEventListener("end", () => { es.close(); state.es = null; if (state.conv) loadConversation(state.conv.id, { keepLog: true }); });
     es.onerror = () => { es.close(); state.es = null; setTimeout(() => state.conv && loadConversation(state.conv.id), 2000); };
@@ -187,6 +203,7 @@
     const i = state.turns.findIndex((x) => x.id === t.id);
     if (i >= 0) state.turns[i] = { ...state.turns[i], ...t }; else state.turns.push(t);
     if (!state.current || state.current.id === t.id) renderTurn(state.turns[i >= 0 ? i : state.turns.length - 1]);
+    if (t.status !== "running") loadSessions().catch(() => {});
   }
 
   async function loadConversation(id, { keepLog = false } = {}) {
@@ -228,6 +245,9 @@
     for (const s of sessionsCache) { if (s.conversation) continue; add(g2, "s:" + s.id, `${s.title} · ${fmtTime(s.mtime)}${s.busy ? " · 사용 중일 수 있음" : ""}`); }
     if (g2.children.length) sel.appendChild(g2);
     sel.value = state.conv ? "c:" + state.conv.id : "";
+    const cur = state.conv && (cv.conversations || []).find((c) => c.id === state.conv.id);
+    $("console-current").textContent = cur ? `${cur.title} · ${cur.statusLabel} · 대화 ID ${cur.id}` : "새 대화";
+    sel.setAttribute("aria-label", "세션 선택 — 지금: " + $("console-current").textContent);
   }
 
   function showWarning() {
