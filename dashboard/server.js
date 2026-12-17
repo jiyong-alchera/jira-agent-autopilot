@@ -2451,6 +2451,12 @@ app.post("/api/cleanup/run", async (req, res) => {
 const consoleRoutes = require("./console-routes");
 const consoleApp = consoleRoutes.createConsole({ scriptsDir: SCRIPTS_DIR, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "console") });
 consoleRoutes.mountConsole(app, { hub: consoleApp.hub, publicDir: path.join(ROOT, "public"), token: CONSOLE_TOKEN, sessionsOpts: consoleApp.sessionsOpts });
+// 파일 브리지 — ~/autopilot-bridge/inbox 의 .json 명령을 콘솔로 실행하고 outbox 에 결과를 쓴다. CONSOLE_BRIDGE=0 이면 끔.
+let consoleBridge = null;
+if (process.env.CONSOLE_BRIDGE !== "0") {
+  try { consoleBridge = require("./console-bridge").createBridge({ hub: consoleApp.hub, dir: process.env.CONSOLE_BRIDGE_DIR || undefined }).start(); }
+  catch (e) { console.warn("[bridge] 시작 실패:", e.message); }
+}
 
 // 정적 프론트
 app.use(express.static(path.join(ROOT, "public")));
@@ -2460,6 +2466,7 @@ const HOST = process.env.HOST || "";
 app.listen(PORT, ...(HOST ? [HOST] : []), () => {
   console.log(`\n  Jira→Claude 대시보드: http://localhost:${PORT}${HOST ? ` (수신 주소 ${HOST})` : " (모든 주소에서 수신)"}`);
   console.log(`  오토파일럿 콘솔: http://localhost:${PORT}/console${CONSOLE_TOKEN ? " (원격은 토큰 필요, 이 PC 는 토큰 없이)" : ""}`);
+  if (consoleBridge) console.log(`  콘솔 파일 브리지: ${consoleBridge.dir} (inbox → outbox, 3s 주기)`);
   console.log(`  스크립트 위치: ${SCRIPTS_DIR}`);
   console.log(`  프로젝트: ${listProjects().length}개`);
   // 구버전 루프 자동 교체: 실행 중이지만 버전 마커가 현재와 다르면(=구버전/마커 없음) 신버전으로 재시작
