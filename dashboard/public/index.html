@@ -2550,6 +2550,8 @@ function App() {
         Jira → Claude 자동화 대시보드
         <button onClick={() => setInfoOpen(true)} title="설치 요소·리소스 안내"
           className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-700 hover:bg-indigo-600 text-slate-200 text-sm font-bold transition">i</button>
+        <a href="/console" target="_blank" rel="noopener" title="대화로 오토파일럿 제어"
+          className="ml-2 text-sm font-semibold px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">콘솔</a>
       </h1>
       <p className="text-slate-400 text-sm mb-6">여러 프로젝트를 동시에 운용합니다. 루프는 한 주기마다 모든 프로젝트를 순회합니다.</p>
       {toast && <div className="fixed top-4 right-4 bg-indigo-600 px-4 py-2 rounded-lg text-sm shadow-lg z-50">{toast}</div>}

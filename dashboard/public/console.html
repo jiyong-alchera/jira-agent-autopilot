@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>오토파일럿 콘솔</title>
+<style>
+  :root { --bg:#f7f7f8; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#dcdce0; --accent:#2f5bd3; --ok:#1d7a3a; --bad:#b3261e; --warn:#8a5a00; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#17181a; --card:#212226; --ink:#ececef; --muted:#a2a2a8; --line:#3a3b40; --accent:#7ea2ff; --ok:#6fd08c; --bad:#ff8a80; --warn:#f0c060; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 16px; display:flex; flex-direction:column; gap:12px; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+  h1 { font-size:18px; margin:0 12px 0 0; }
+  a { color:var(--accent); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  label { font-weight:600; }
+  select, textarea, button { font:inherit; color:inherit; }
+  select { padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--card); max-width: 100%; }
+  textarea { width:100%; min-height:96px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--card); resize:vertical; }
+  button { padding:8px 16px; border-radius:8px; border:1px solid var(--line); background:var(--card); cursor:pointer; font-weight:600; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .grow { flex:1; }
+  .hint { color:var(--muted); font-size:13px; }
+  .status-line { display:flex; flex-wrap:wrap; gap:14px; align-items:center; font-size:14px; }
+  #console-status { font-weight:700; padding:2px 10px; border-radius:999px; border:1px solid var(--line); }
+  #console-status[data-status="running"] { color:var(--warn); border-color:var(--warn); }
+  #console-status[data-status="done"] { color:var(--ok); border-color:var(--ok); }
+  #console-status[data-status="failed"], #console-status[data-status="canceled"] { color:var(--bad); border-color:var(--bad); }
+  #console-answer { white-space:pre-wrap; word-break:break-word; margin:6px 0 0; font:inherit; user-select:text; }
+  #console-done-mark { margin-top:10px; color:var(--muted); font-size:13px; }
+  #console-error { color:var(--bad); white-space:pre-wrap; margin-top:8px; }
+  .request { color:var(--muted); font-size:13px; white-space:pre-wrap; margin:0 0 6px; }
+  details summary { cursor:pointer; font-weight:600; }
+  #console-log ol { margin:8px 0 0; padding-left:20px; font-size:13px; }
+  #console-log li { margin:3px 0; white-space:pre-wrap; word-break:break-word; }
+  .tool { color:var(--accent); font-weight:600; }
+  .err { color:var(--bad); }
+  .warnbox { border-color:var(--warn); color:var(--warn); }
+  .hist-item { border-top:1px solid var(--line); padding:8px 0; }
+  .hist-item:first-child { border-top:0; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>오토파일럿 콘솔</h1>
+    <label for="console-session">세션</label>
+    <select id="console-session" class="grow" aria-label="세션 선택"></select>
+    <label for="console-backend">엔진</label>
+    <select id="console-backend" aria-label="엔진 선택"></select>
+    <button id="console-new" type="button">새 대화</button>
+    <a href="/" class="hint">대시보드로</a>
+  </header>
+
+  <div id="console-warning" class="card warnbox" hidden></div>
+
+  <section class="card" aria-label="명령 입력">
+    <label for="console-input">명령 입력</label>
+    <textarea id="console-input" placeholder="예: EKYB 에픽 진행 상황 알려줘" aria-label="명령 입력"></textarea>
+    <div class="row" style="margin-top:8px">
+      <button id="console-send" class="primary" type="button">보내기</button>
+      <button id="console-cancel" type="button" disabled>중단</button>
+      <span class="hint">Ctrl/⌘ + Enter 로도 보낼 수 있습니다</span>
+    </div>
+  </section>
+
+  <section class="card" aria-label="최종 답">
+    <div class="status-line">
+      <span>상태: <span id="console-status" data-status="idle" role="status" aria-live="polite">대기</span></span>
+      <span>요청 ID: <span id="console-turn-id">-</span></span>
+      <span>시작: <span id="console-started">-</span></span>
+      <span>경과: <span id="console-elapsed">-</span></span>
+    </div>
+    <h2 style="font-size:15px;margin:12px 0 0">최종 답</h2>
+    <p id="console-request" class="request" hidden></p>
+    <pre id="console-answer" aria-live="polite">(아직 보낸 명령이 없습니다)</pre>
+    <div id="console-error" hidden></div>
+    <div class="row" style="margin-top:8px"><button id="console-retry" type="button" hidden>다시 보내기</button></div>
+    <div id="console-done-mark" hidden></div>
+  </section>
+
+  <details id="console-log" class="card">
+    <summary>실행 과정 로그 (<span id="console-log-count">0</span>)</summary>
+    <ol id="console-log-list"></ol>
+  </details>
+
+  <details id="console-history" class="card">
+    <summary>이전 요청 (<span id="console-history-count">0</span>)</summary>
+    <div id="console-history-list"></div>
+  </details>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const qs = new URLSearchParams(location.search);
+  if (qs.get("token")) localStorage.setItem("consoleToken", qs.get("token"));
+  const token = localStorage.getItem("consoleToken") || "";
+  const withTok = (u) => token ? u + (u.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token) : u;
+  const api = async (method, url, body) => {
+    const r = await fetch(withTok(url), { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({ ok: false, message: `응답을 읽지 못했습니다(${r.status})` }));
+    if (!r.ok || j.ok === false) throw new Error(j.message || `요청 실패(${r.status})`);
+    return j;
+  };
+  const fmtTime = (iso) => iso ? new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "-";
+  const fmtDur = (ms) => { if (!(ms >= 0)) return "-"; const s = Math.floor(ms / 1000); return s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`; };
+
+  const state = { conv: null, turns: [], current: null, es: null, timer: null, lastText: "" };
+
+  function setUrl(convId) {
+    const u = new URL(location.href);
+    u.searchParams.delete("session"); u.searchParams.delete("token");
+    if (convId) u.searchParams.set("c", convId); else u.searchParams.delete("c");
+    history.replaceState(null, "", u.pathname + (u.search || ""));
+  }
+
+  function renderTurn(t) {
+    state.current = t;
+    const st = t ? t.status : "idle";
+    const label = t ? t.statusLabel : "대기";
+    const s = $("console-status"); s.dataset.status = st; s.textContent = label;
+    $("console-turn-id").textContent = t ? t.id : "-";
+    $("console-started").textContent = t ? fmtTime(t.startedAt) : "-";
+    const running = st === "running";
+    $("console-send").disabled = running;
+    $("console-cancel").disabled = !running;
+    $("console-backend").disabled = !!(state.conv && state.conv.turns);
+    $("console-request").hidden = !t; $("console-request").textContent = t ? `요청: ${t.text}` : "";
+    $("console-answer").textContent = !t ? "(아직 보낸 명령이 없습니다)" : (t.answer || (running ? "(실행 중입니다 — 답이 오면 여기에 표시됩니다)" : "(답 없음)"));
+    const failed = st === "failed" || st === "canceled";
+    $("console-error").hidden = !(failed && t.error); $("console-error").textContent = t && t.error ? `오류: ${t.error}` : "";
+    $("console-retry").hidden = !failed;
+    const dm = $("console-done-mark");
+    dm.hidden = !t || running;
+    dm.textContent = t && !running ? `— ${label} · 요청 ID ${t.id}${t.endedAt ? " · " + fmtTime(t.endedAt) : ""}` : "";
+    clearInterval(state.timer);
+    const tick = () => { if (!t) return $("console-elapsed").textContent = "-"; const end = t.endedAt ? Date.parse(t.endedAt) : Date.now(); $("console-elapsed").textContent = fmtDur(end - Date.parse(t.startedAt)); };
+    tick();
+    if (running) state.timer = setInterval(tick, 1000);
+  }
+
+  function renderLog(events) {
+    const ol = $("console-log-list"); ol.innerHTML = "";
+    for (const e of events || []) addLog(e);
+    $("console-log-count").textContent = String((events || []).length);
+  }
+  function addLog(e) {
+    const li = document.createElement("li");
+    const time = e.at ? new Date(e.at).toLocaleTimeString("ko-KR") + " " : "";
+    if (e.type === "tool") { li.innerHTML = `${time}<span class="tool"></span> `; li.querySelector(".tool").textContent = e.name; li.append(e.text || ""); }
+    else if (e.type === "tool_result") { li.textContent = `${time}↳ ${e.text || ""}`; if (e.isError) li.className = "err"; }
+    else li.textContent = `${time}${e.text || ""}`;
+    $("console-log-list").appendChild(li);
+    $("console-log-count").textContent = String($("console-log-list").children.length);
+  }
+
+  function renderHistory() {
+    const prev = state.turns.slice(0, -1).reverse();
+    $("console-history-count").textContent = String(prev.length);
+    const box = $("console-history-list"); box.innerHTML = "";
+    for (const t of prev) {
+      const d = document.createElement("div"); d.className = "hist-item";
+      const h = document.createElement("div"); h.className = "hint"; h.textContent = `${fmtTime(t.startedAt)} · ${t.statusLabel} · 요청 ID ${t.id}`;
+      const q = document.createElement("div"); q.className = "request"; q.textContent = `요청: ${t.text}`;
+      const a = document.createElement("pre"); a.style.whiteSpace = "pre-wrap"; a.style.margin = "0"; a.style.font = "inherit"; a.textContent = t.answer || t.error || "(답 없음)";
+      d.append(h, q, a); box.appendChild(d);
+    }
+  }
+
+  function follow(turnId) {
+    if (state.es) { state.es.close(); state.es = null; }
+    const es = new EventSource(withTok(`/api/console/turns/${encodeURIComponent(turnId)}/stream`));
+    state.es = es;
+    $("console-log-list").innerHTML = ""; $("console-log-count").textContent = "0";
+    es.addEventListener("event", (m) => { const d = JSON.parse(m.data); if (d.event) addLog(d.event); });
+    es.addEventListener("answer", (m) => { const d = JSON.parse(m.data); if (state.current && state.current.id === turnId) { state.current.answer = d.text; $("console-answer").textContent = d.text || "(답 없음)"; } });
+    es.addEventListener("status", (m) => { const d = JSON.parse(m.data); if (d.turn) replaceTurn(d.turn); });
+    es.addEventListener("end", () => { es.close(); state.es = null; if (state.conv) loadConversation(state.conv.id, { keepLog: true }); });
+    es.onerror = () => { es.close(); state.es = null; setTimeout(() => state.conv && loadConversation(state.conv.id), 2000); };
+  }
+
+  function replaceTurn(t) {
+    const i = state.turns.findIndex((x) => x.id === t.id);
+    if (i >= 0) state.turns[i] = { ...state.turns[i], ...t }; else state.turns.push(t);
+    if (!state.current || state.current.id === t.id) renderTurn(state.turns[i >= 0 ? i : state.turns.length - 1]);
+  }
+
+  async function loadConversation(id, { keepLog = false } = {}) {
+    const j = await api("GET", `/api/console/conversations/${encodeURIComponent(id)}?events=1`);
+    state.conv = j.conversation; state.turns = j.turns || [];
+    setUrl(id);
+    const last = state.turns[state.turns.length - 1] || null;
+    renderTurn(last);
+    if (!keepLog || !last || last.status !== "running") renderLog(last ? last.events : []);
+    renderHistory();
+    $("console-backend").value = state.conv.backend;
+    if (last && last.status === "running" && !state.es) follow(last.id);
+    showWarning();
+    await loadSessions();
+  }
+
+  function newConversation() {
+    if (state.es) { state.es.close(); state.es = null; }
+    state.conv = null; state.turns = [];
+    setUrl("");
+    renderTurn(null); renderLog([]); renderHistory();
+    $("console-backend").disabled = false;
+    showWarning();
+    loadSessions();
+    $("console-input").focus();
+  }
+
+  let sessionsCache = [];
+  async function loadSessions() {
+    const [cv, ss] = await Promise.all([api("GET", "/api/console/conversations"), api("GET", "/api/console/sessions").catch(() => ({ sessions: [] }))]);
+    sessionsCache = ss.sessions || [];
+    const sel = $("console-session"); sel.innerHTML = "";
+    const add = (parent, value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; parent.appendChild(o); return o; };
+    add(sel, "", "(새 대화)");
+    const g1 = document.createElement("optgroup"); g1.label = "콘솔 대화";
+    for (const c of cv.conversations || []) add(g1, "c:" + c.id, `${c.title} · ${fmtTime(c.updatedAt)} · ${c.statusLabel}`);
+    if (g1.children.length) sel.appendChild(g1);
+    const g2 = document.createElement("optgroup"); g2.label = "Claude 로컬 세션(이어받기)";
+    for (const s of sessionsCache) { if (s.conversation) continue; add(g2, "s:" + s.id, `${s.title} · ${fmtTime(s.mtime)}${s.busy ? " · 사용 중일 수 있음" : ""}`); }
+    if (g2.children.length) sel.appendChild(g2);
+    sel.value = state.conv ? "c:" + state.conv.id : "";
+  }
+
+  function showWarning() {
+    const w = $("console-warning");
+    const c = state.conv;
+    if (!c || !c.sessionId) { w.hidden = true; return; }
+    const s = sessionsCache.find((x) => x.id === c.sessionId);
+    if (s && s.busy && !(state.current && state.current.status === "running")) {
+      w.hidden = false;
+      w.textContent = "이 세션은 최근 2분 안에 다른 곳(터미널 등)에서 쓰였습니다. 같은 세션에 동시에 명령하면 대화 기록이 섞일 수 있습니다.";
+    } else w.hidden = true;
+  }
+
+  async function loadBackends() {
+    const j = await api("GET", "/api/console/backends");
+    const sel = $("console-backend"); sel.innerHTML = "";
+    for (const b of j.backends) { const o = document.createElement("option"); o.value = b.id; o.textContent = b.available ? b.label : `${b.label}(사용 불가)`; o.disabled = !b.available; sel.appendChild(o); }
+    sel.value = "claude";
+  }
+
+  async function send(text) {
+    text = String(text || "").trim();
+    if (!text) { $("console-input").focus(); return; }
+    $("console-send").disabled = true;
+    try {
+      const body = { text };
+      if (state.conv) body.conversation = state.conv.id; else body.backend = $("console-backend").value || "claude";
+      const j = await api("POST", "/api/console/send", body);
+      $("console-input").value = "";
+      state.lastText = text;
+      await loadConversation(j.conversation);
+      follow(j.turn.id);
+    } catch (e) {
+      $("console-send").disabled = false;
+      $("console-error").hidden = false; $("console-error").textContent = `보내지 못했습니다: ${e.message}`;
+    }
+  }
+
+  $("console-send").addEventListener("click", () => send($("console-input").value));
+  $("console-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send($("console-input").value); } });
+  $("console-cancel").addEventListener("click", async () => {
+    if (!state.current) return;
+    $("console-cancel").disabled = true;
+    try { await api("POST", `/api/console/turns/${encodeURIComponent(state.current.id)}/cancel`); } catch (e) { alertBox(e.message); }
+  });
+  $("console-retry").addEventListener("click", () => { if (state.current) send(state.current.text); });
+  $("console-new").addEventListener("click", newConversation);
+  $("console-session").addEventListener("change", async (e) => {
+    const v = e.target.value;
+    if (!v) return newConversation();
+    if (v.startsWith("c:")) return loadConversation(v.slice(2));
+    if (v.startsWith("s:")) {
+      try { const j = await api("POST", "/api/console/conversations", { session: v.slice(2) }); await loadConversation(j.conversation.id); }
+      catch (err) { alertBox(err.message); }
+    }
+  });
+  function alertBox(msg) { $("console-error").hidden = false; $("console-error").textContent = msg; }
+
+  (async () => {
+    try {
+      await loadBackends();
+      if (qs.get("c")) await loadConversation(qs.get("c"));
+      else if (qs.get("session")) { const j = await api("POST", "/api/console/conversations", { session: qs.get("session") }); await loadConversation(j.conversation.id); }
+      else { renderTurn(null); await loadSessions(); }
+    } catch (e) { alertBox(`불러오지 못했습니다: ${e.message}`); try { await loadSessions(); } catch {} }
+  })();
+})();
+</script>
+</body>
+</html>

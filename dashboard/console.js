@@ -1,0 +1,509 @@
+// =============================================================================
+// 오토파일럿 콘솔 — 대화형 제어 창의 서버 쪽 핵심.
+//
+// 두 방향으로 열려 있다.
+//   - 엔진(아래쪽): 메시지를 실제로 처리하는 에이전트 CLI. 어댑터 하나 = 엔진 하나
+//     (claude · command). 새 엔진은 makeXxxAdapter 를 추가해 adapters 에 넣으면 된다.
+//   - 클라이언트(위쪽): 콘솔을 쓰는 사람·에이전트 앱(Muse 등). 화면 규격(UI_CONTRACT)과
+//     HTTP 규격(manifest)을 고정해 두고, 어느 앱이든 그 규격만 따르면 붙는다.
+// =============================================================================
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const crypto = require("crypto");
+const { spawn } = require("child_process");
+
+const STATUS_LABEL = { idle: "대기", running: "실행 중", done: "완료", failed: "실패", canceled: "중단됨" };
+const MAX_EVENTS = 400;
+const MAX_TEXT = 4000;
+
+const newId = (prefix) => `${prefix}-${crypto.randomBytes(5).toString("hex")}`;
+const clip = (s, n = MAX_TEXT) => { s = String(s == null ? "" : s); return s.length > n ? s.slice(0, n) + " …(생략)" : s; };
+
+// ----- claude -p --output-format stream-json 한 줄 → 공통 이벤트 -----
+// 공통 이벤트: session{sessionId} · text{text} · tool{name,text} · tool_result{text,isError} · result{text,isError,sessionId,costUsd,durationMs}
+function parseClaudeStreamLine(line) {
+  line = String(line || "").trim();
+  if (!line) return [];
+  let ev;
+  try { ev = JSON.parse(line); } catch { return []; }
+  const out = [];
+  if (ev.type === "system" && ev.subtype === "init" && ev.session_id) out.push({ type: "session", sessionId: ev.session_id });
+  else if (ev.type === "assistant" && ev.message && Array.isArray(ev.message.content)) {
+    for (const c of ev.message.content) {
+      if (c.type === "text" && c.text && c.text.trim()) out.push({ type: "text", text: c.text.trim() });
+      else if (c.type === "tool_use") out.push({ type: "tool", name: c.name || "?", text: clip(JSON.stringify(c.input || {}), 600) });
+    }
+  } else if (ev.type === "user" && ev.message && Array.isArray(ev.message.content)) {
+    for (const c of ev.message.content) {
+      if (c.type !== "tool_result") continue;
+      const t = Array.isArray(c.content) ? c.content.map((x) => x.text || "").join("") : (c.content || "");
+      out.push({ type: "tool_result", text: clip(t, 800), isError: !!c.is_error });
+    }
+  } else if (ev.type === "result") {
+    out.push({
+      type: "result", text: ev.result || "", isError: !!ev.is_error, sessionId: ev.session_id || "",
+      costUsd: ev.total_cost_usd || 0, durationMs: ev.duration_ms || 0,
+    });
+  }
+  return out;
+}
+
+// PATH 에서 실행 파일 찾기(어댑터 사용 가능 여부 판단용)
+function findBin(bin, envPath = process.env.PATH || "") {
+  if (!bin) return "";
+  if (bin.includes("/")) return fs.existsSync(bin) ? bin : "";
+  for (const dir of envPath.split(path.delimiter)) {
+    if (!dir) continue;
+    const p = path.join(dir, bin);
+    try { fs.accessSync(p, fs.constants.X_OK); return p; } catch {}
+  }
+  return "";
+}
+
+// 따옴표를 고려해 명령 문자열을 인자 배열로 나눈다.
+function splitCommand(cmd) {
+  const out = []; let cur = ""; let q = ""; let has = false;
+  for (const ch of String(cmd || "")) {
+    if (q) { if (ch === q) q = ""; else cur += ch; continue; }
+    if (ch === '"' || ch === "'") { q = ch; has = true; continue; }
+    if (/\s/.test(ch)) { if (cur || has) { out.push(cur); cur = ""; has = false; } continue; }
+    cur += ch;
+  }
+  if (cur || has) out.push(cur);
+  return out;
+}
+
+// ----- 엔진 어댑터 -----
+// 규격: { id, label, supportsResume, available(env)→{ok,reason}, command({text,sessionId,guide,model})→{bin,args,stdin}, parse(line)→events[] }
+function makeClaudeAdapter(opts = {}) {
+  const bin = opts.bin || "claude";
+  return {
+    id: "claude",
+    label: "Claude Code",
+    supportsResume: true,
+    available(envPath) { return findBin(bin, envPath) ? { ok: true } : { ok: false, reason: `${bin} 실행 파일을 찾을 수 없습니다` }; },
+    command({ text, sessionId, guide, model }) {
+      const args = ["-p", "--output-format", "stream-json", "--verbose"];
+      if (sessionId) args.push("--resume", sessionId);
+      if (model) args.push("--model", model);
+      if (guide) args.push("--append-system-prompt", guide);
+      return { bin, args, stdin: text };
+    },
+    parse: parseClaudeStreamLine,
+  };
+}
+
+// 아무 CLI 에이전트나 붙이는 범용 어댑터. 명령에 {prompt} 가 있으면 그 자리에, 없으면 표준입력으로 넘긴다.
+// 대화를 이어 갈 수단이 없으니 hub 가 앞선 대화를 프롬프트 앞에 붙여 준다(supportsResume:false).
+function makeCommandAdapter(opts = {}) {
+  const cmd = String(opts.command || "").trim();
+  const parts = splitCommand(cmd);
+  return {
+    id: opts.id || "command",
+    label: opts.label || (cmd ? `명령: ${parts[0]}` : "명령(미설정)"),
+    supportsResume: false,
+    available(envPath) {
+      if (!cmd) return { ok: false, reason: "CONSOLE_COMMAND 가 비어 있습니다" };
+      return findBin(parts[0], envPath) ? { ok: true } : { ok: false, reason: `${parts[0]} 실행 파일을 찾을 수 없습니다` };
+    },
+    command({ text, guide }) {
+      const prompt = guide ? `${guide}\n\n---\n\n${text}` : text;
+      const usesArg = parts.some((p) => p.includes("{prompt}"));
+      const args = parts.slice(1).map((p) => p.split("{prompt}").join(prompt));
+      return { bin: parts[0], args, stdin: usesArg ? "" : prompt };
+    },
+    parse(line) { return line.trim() ? [{ type: "text", text: line.replace(/\s+$/, "") }] : []; },
+  };
+}
+
+// ----- Claude 로컬 세션 목록(~/.claude/projects) -----
+const encodeProjectDir = (p) => String(p).replace(/[^a-zA-Z0-9]/g, "-");
+
+function readChunk(file, start, len) {
+  const fd = fs.openSync(file, "r");
+  try { const buf = Buffer.alloc(len); const n = fs.readSync(fd, buf, 0, len, start); return buf.slice(0, n).toString("utf8"); }
+  finally { fs.closeSync(fd); }
+}
+
+// 세션 파일 앞·뒤 일부만 읽어 제목·작업 폴더·진입 방식을 얻는다(파일이 수백 MB 일 수 있음).
+function sessionInfo(file, { headBytes = 262144, tailBytes = 262144 } = {}) {
+  const st = fs.statSync(file);
+  const head = readChunk(file, 0, Math.min(headBytes, st.size));
+  const tail = st.size > headBytes ? readChunk(file, Math.max(0, st.size - tailBytes), Math.min(tailBytes, st.size)) : "";
+  let cwd = "", entrypoint = "", title = "", firstPrompt = "", lastPrompt = "";
+  const scan = (txt, fromTail) => {
+    for (const line of txt.split("\n")) {
+      if (!line.startsWith("{")) continue;
+      let o; try { o = JSON.parse(line); } catch { continue; }
+      if (!cwd && o.cwd) cwd = o.cwd;
+      if (!entrypoint && o.entrypoint) entrypoint = o.entrypoint;
+      if (o.type === "custom-title" && o.customTitle) title = o.customTitle;
+      else if (o.type === "ai-title" && o.aiTitle && (fromTail || !title)) title = o.aiTitle;
+      if (o.type === "last-prompt" && o.lastPrompt) lastPrompt = o.lastPrompt;
+      if (!firstPrompt && o.type === "user" && o.message && typeof o.message.content === "string" && !o.message.content.startsWith("<")) firstPrompt = o.message.content;
+    }
+  };
+  scan(head, false);
+  if (tail) scan(tail, true);
+  return {
+    id: path.basename(file, ".jsonl"), cwd, entrypoint,
+    title: clip((title || lastPrompt || firstPrompt || "(제목 없음)").replace(/\s+/g, " "), 80),
+    lastPrompt: clip((lastPrompt || "").replace(/\s+/g, " "), 120),
+    mtime: st.mtime.toISOString(), sizeKb: Math.round(st.size / 1024),
+  };
+}
+
+// cwdPrefix 아래에서 시작된 Claude 세션. 기본은 사람이 터미널에서 연 대화형 세션(entrypoint=cli)만.
+function listLocalSessions({ projectsRoot = path.join(os.homedir(), ".claude", "projects"), cwdPrefix, limit = 30, includeHeadless = false, now = Date.now(), busyMs = 120000 } = {}) {
+  if (!fs.existsSync(projectsRoot)) return [];
+  const prefix = cwdPrefix ? encodeProjectDir(cwdPrefix) : "";
+  const files = [];
+  for (const d of fs.readdirSync(projectsRoot)) {
+    if (prefix && !d.startsWith(prefix)) continue;
+    const dir = path.join(projectsRoot, d);
+    let names; try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const n of names) {
+      if (!n.endsWith(".jsonl")) continue;
+      const f = path.join(dir, n);
+      try { files.push({ f, m: fs.statSync(f).mtimeMs }); } catch {}
+    }
+  }
+  files.sort((a, b) => b.m - a.m);
+  const out = [];
+  for (const { f, m } of files) {
+    if (out.length >= limit) break;
+    let info; try { info = sessionInfo(f); } catch { continue; }
+    if (!includeHeadless && info.entrypoint && info.entrypoint !== "cli") continue;
+    info.busy = now - m < busyMs;
+    out.push(info);
+  }
+  return out;
+}
+
+// 세션 ID 로 파일을 바로 찾는다(목록 전체를 읽지 않음).
+function findLocalSession(id, { projectsRoot = path.join(os.homedir(), ".claude", "projects"), cwdPrefix } = {}) {
+  if (!/^[0-9a-f-]{8,}$/i.test(String(id || "")) || !fs.existsSync(projectsRoot)) return null;
+  const prefix = cwdPrefix ? encodeProjectDir(cwdPrefix) : "";
+  for (const d of fs.readdirSync(projectsRoot)) {
+    if (prefix && !d.startsWith(prefix)) continue;
+    const f = path.join(projectsRoot, d, `${id}.jsonl`);
+    if (fs.existsSync(f)) { try { return sessionInfo(f); } catch { return null; } }
+  }
+  return null;
+}
+
+// ----- 대화·실행 관리 -----
+class ConsoleHub {
+  constructor({ stateDir, adapters = [], spawnFn = spawn, guide = "", defaultCwd = process.cwd(), env = process.env, now = () => Date.now(), sessionLookup = null } = {}) {
+    this.stateDir = stateDir;
+    this.adapters = new Map(adapters.map((a) => [a.id, a]));
+    this.spawnFn = spawnFn;
+    this.guide = guide;
+    this.defaultCwd = defaultCwd;
+    this.env = env;
+    this.now = now;
+    this.sessionLookup = sessionLookup; // (sessionId) → {cwd,title}|null — 로컬 세션 이어받기용
+    this.convs = new Map();
+    this.turnIndex = new Map();  // turnId → convId
+    this.live = new Map();       // turnId → {child, listeners:Set}
+    if (stateDir) this._load();
+  }
+
+  iso() { return new Date(this.now()).toISOString(); }
+
+  _load() {
+    try { fs.mkdirSync(this.stateDir, { recursive: true }); } catch {}
+    let names = [];
+    try { names = fs.readdirSync(this.stateDir); } catch {}
+    for (const n of names) {
+      if (!n.endsWith(".json")) continue;
+      try {
+        const c = JSON.parse(fs.readFileSync(path.join(this.stateDir, n), "utf8"));
+        let dirty = false;
+        for (const t of c.turns || []) {
+          this.turnIndex.set(t.id, c.id);
+          if (t.status === "running") { t.status = "failed"; t.error = "서버가 다시 시작되어 실행이 끊겼습니다"; t.endedAt = t.endedAt || this.iso(); dirty = true; }
+        }
+        this.convs.set(c.id, c);
+        if (dirty) this._save(c);
+      } catch {}
+    }
+  }
+
+  _save(c) {
+    if (!this.stateDir) return;
+    try {
+      fs.mkdirSync(this.stateDir, { recursive: true });
+      const p = path.join(this.stateDir, `${c.id}.json`);
+      fs.writeFileSync(`${p}.tmp`, JSON.stringify(c, null, 1));
+      fs.renameSync(`${p}.tmp`, p);
+    } catch {}
+  }
+
+  backends() {
+    return [...this.adapters.values()].map((a) => {
+      const av = a.available(this.env.PATH);
+      return { id: a.id, label: a.label, supportsResume: !!a.supportsResume, available: av.ok, reason: av.reason || "" };
+    });
+  }
+
+  summary(c) {
+    const last = (c.turns || [])[c.turns.length - 1];
+    return {
+      id: c.id, title: c.title, backend: c.backend, sessionId: c.sessionId || "", cwd: c.cwd,
+      createdAt: c.createdAt, updatedAt: c.updatedAt, turns: (c.turns || []).length,
+      status: last ? last.status : "idle", statusLabel: STATUS_LABEL[last ? last.status : "idle"],
+    };
+  }
+
+  listConversations() {
+    return [...this.convs.values()].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).map((c) => this.summary(c));
+  }
+
+  getConversation(id) { return this.convs.get(id) || null; }
+
+  findBySession(sessionId) {
+    if (!sessionId) return null;
+    for (const c of this.convs.values()) if (c.sessionId === sessionId) return c;
+    return null;
+  }
+
+  createConversation({ backend = "claude", sessionId = "", cwd = "", title = "" } = {}) {
+    const a = this.adapters.get(backend);
+    if (!a) throw Object.assign(new Error(`알 수 없는 엔진: ${backend}`), { code: 400 });
+    if (sessionId && !a.supportsResume) throw Object.assign(new Error(`${a.label} 는 기존 세션을 이어받을 수 없습니다`), { code: 400 });
+    if (sessionId) { const ex = this.findBySession(sessionId); if (ex) return ex; }
+    let info = null;
+    if (sessionId && this.sessionLookup) { try { info = this.sessionLookup(sessionId); } catch {} }
+    const c = {
+      id: newId("c"), backend, sessionId: sessionId || "", adopted: !!sessionId,
+      cwd: cwd || (info && info.cwd) || this.defaultCwd,
+      title: title || (info && info.title) || "새 대화",
+      createdAt: this.iso(), updatedAt: this.iso(), turns: [],
+    };
+    this.convs.set(c.id, c);
+    this._save(c);
+    return c;
+  }
+
+  // 대화를 이어 갈 수 없는 엔진에는 최근 대화를 프롬프트 앞에 붙인다.
+  _withHistory(c, text, adapter) {
+    if (adapter.supportsResume) return text;
+    const prev = (c.turns || []).filter((t) => t.status === "done").slice(-5);
+    if (!prev.length) return text;
+    const hist = prev.map((t) => `사용자: ${clip(t.text, 1500)}\n에이전트: ${clip(t.answer, 1500)}`).join("\n\n");
+    return `[앞선 대화]\n${hist}\n\n[이번 요청]\n${text}`;
+  }
+
+  send({ conversationId = "", backend = "", sessionId = "", cwd = "", text = "" } = {}) {
+    text = String(text || "").trim();
+    if (!text) throw Object.assign(new Error("보낼 내용이 비어 있습니다"), { code: 400 });
+    let c = conversationId ? this.convs.get(conversationId) : null;
+    if (conversationId && !c) throw Object.assign(new Error(`대화를 찾을 수 없습니다: ${conversationId}`), { code: 404 });
+    if (!c) c = this.createConversation({ backend: backend || "claude", sessionId, cwd });
+    const adapter = this.adapters.get(c.backend);
+    if (!adapter) throw Object.assign(new Error(`알 수 없는 엔진: ${c.backend}`), { code: 400 });
+    const av = adapter.available(this.env.PATH);
+    if (!av.ok) throw Object.assign(new Error(`${adapter.label} 를 쓸 수 없습니다: ${av.reason}`), { code: 400 });
+    const running = (c.turns || []).find((t) => t.status === "running");
+    if (running) throw Object.assign(new Error(`이 대화는 아직 실행 중입니다(요청 ID ${running.id}). 끝난 뒤 보내거나 중단하세요.`), { code: 409, turnId: running.id });
+
+    const turn = { id: newId("t"), text, status: "running", startedAt: this.iso(), endedAt: "", answer: "", error: "", events: [], costUsd: 0 };
+    if (!c.turns.length && c.title === "새 대화") c.title = clip(text.replace(/\s+/g, " "), 40);
+    c.turns.push(turn);
+    c.updatedAt = turn.startedAt;
+    this.turnIndex.set(turn.id, c.id);
+    this._save(c);
+
+    const cmd = adapter.command({ text: this._withHistory(c, text, adapter), sessionId: c.sessionId, guide: this.guide, model: this.env.CONSOLE_MODEL || "" });
+    const live = { child: null, listeners: new Set(), buf: "", texts: [], canceled: false };
+    this.live.set(turn.id, live);
+    let child;
+    try {
+      child = this.spawnFn(cmd.bin, cmd.args, { cwd: fs.existsSync(c.cwd) ? c.cwd : this.defaultCwd, env: { ...this.env, CLAUDE_CODE_ARTIFACT: this.env.CLAUDE_CODE_ARTIFACT || "0" }, detached: true });
+    } catch (e) {
+      this._finish(c, turn, "failed", `실행 실패: ${e.message}`);
+      return { conversation: this.summary(c), turn: this.publicTurn(turn) };
+    }
+    live.child = child;
+    const onLine = (line) => { for (const ev of adapter.parse(line)) this._onEvent(c, turn, ev); };
+    child.stdout && child.stdout.on("data", (d) => {
+      live.buf += d.toString();
+      let i;
+      while ((i = live.buf.indexOf("\n")) >= 0) { const line = live.buf.slice(0, i); live.buf = live.buf.slice(i + 1); onLine(line); }
+    });
+    let errTail = "";
+    child.stderr && child.stderr.on("data", (d) => { errTail = (errTail + d.toString()).slice(-2000); });
+    child.on("error", (e) => this._finish(c, turn, "failed", `실행 실패: ${e.message}`));
+    child.on("close", (code) => {
+      if (live.buf.trim()) onLine(live.buf);
+      if (turn.status !== "running") return;
+      if (live.canceled) return this._finish(c, turn, "canceled", "사용자가 중단했습니다");
+      if (!turn.answer && live.texts.length) turn.answer = live.texts.join("\n\n");
+      if (code === 0 && !turn.error) this._finish(c, turn, "done");
+      else this._finish(c, turn, "failed", turn.error || clip(errTail.trim(), 800) || `종료 코드 ${code}`);
+    });
+    if (child.stdin) { try { if (cmd.stdin) child.stdin.write(cmd.stdin); child.stdin.end(); } catch {} }
+    return { conversation: this.summary(c), turn: this.publicTurn(turn) };
+  }
+
+  _emit(turnId, ev) {
+    const live = this.live.get(turnId);
+    if (!live) return;
+    for (const fn of live.listeners) { try { fn(ev); } catch {} }
+  }
+
+  _onEvent(c, turn, ev) {
+    const live = this.live.get(turn.id);
+    if (ev.type === "session" && ev.sessionId) { c.sessionId = ev.sessionId; this._save(c); return; }
+    if (ev.type === "result") {
+      if (ev.sessionId) c.sessionId = ev.sessionId;
+      turn.answer = ev.text || (live ? live.texts.join("\n\n") : "");
+      turn.costUsd = ev.costUsd || 0;
+      if (ev.isError) turn.error = clip(ev.text || "엔진이 오류로 끝났습니다", 800);
+      this._emit(turn.id, { type: "answer", text: turn.answer });
+      return;
+    }
+    if (ev.type === "text" && live) live.texts.push(ev.text);
+    const rec = { at: this.iso(), type: ev.type, name: ev.name || "", text: clip(ev.text, 1200), isError: !!ev.isError };
+    turn.events.push(rec);
+    if (turn.events.length > MAX_EVENTS) turn.events.splice(0, turn.events.length - MAX_EVENTS);
+    this._emit(turn.id, { type: "event", event: rec });
+  }
+
+  _finish(c, turn, status, error = "") {
+    if (turn.status !== "running") return;
+    turn.status = status;
+    turn.error = status === "done" ? "" : (error || turn.error);
+    turn.endedAt = this.iso();
+    c.updatedAt = turn.endedAt;
+    this._save(c);
+    this._emit(turn.id, { type: "status", turn: this.publicTurn(turn) });
+    const live = this.live.get(turn.id);
+    if (live) { for (const fn of live.listeners) { try { fn({ type: "end" }); } catch {} } }
+    this.live.delete(turn.id);
+  }
+
+  publicTurn(t, { withEvents = false } = {}) {
+    const r = {
+      id: t.id, text: t.text, status: t.status, statusLabel: STATUS_LABEL[t.status] || t.status,
+      startedAt: t.startedAt, endedAt: t.endedAt, answer: t.answer, error: t.error, costUsd: t.costUsd,
+      eventCount: (t.events || []).length,
+    };
+    if (withEvents) r.events = t.events || [];
+    return r;
+  }
+
+  getTurn(turnId) {
+    const cid = this.turnIndex.get(turnId);
+    const c = cid && this.convs.get(cid);
+    const t = c && c.turns.find((x) => x.id === turnId);
+    return t ? { conversation: c, turn: t } : null;
+  }
+
+  subscribe(turnId, fn) {
+    const live = this.live.get(turnId);
+    if (!live) return null;
+    live.listeners.add(fn);
+    return () => live.listeners.delete(fn);
+  }
+
+  waitTurn(turnId, ms) {
+    const found = this.getTurn(turnId);
+    if (!found) return Promise.resolve(null);
+    if (found.turn.status !== "running" || !(ms > 0)) return Promise.resolve(found.turn);
+    return new Promise((resolve) => {
+      let off = null;
+      const timer = setTimeout(() => { if (off) off(); resolve(found.turn); }, ms);
+      off = this.subscribe(turnId, (ev) => { if (ev.type === "end") { clearTimeout(timer); off(); resolve(found.turn); } });
+      if (!off) { clearTimeout(timer); resolve(found.turn); }
+    });
+  }
+
+  cancel(turnId) {
+    const found = this.getTurn(turnId);
+    if (!found) throw Object.assign(new Error(`요청을 찾을 수 없습니다: ${turnId}`), { code: 404 });
+    if (found.turn.status !== "running") return this.publicTurn(found.turn);
+    const live = this.live.get(turnId);
+    if (live && live.child) {
+      live.canceled = true;
+      try { process.kill(-live.child.pid, "SIGTERM"); } catch { try { live.child.kill("SIGTERM"); } catch {} }
+      const child = live.child;
+      setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch {} }, 5000).unref?.();
+    } else {
+      this._finish(found.conversation, found.turn, "canceled", "사용자가 중단했습니다");
+    }
+    return this.publicTurn(found.turn);
+  }
+}
+
+// ----- 클라이언트 규격 -----
+// 화면을 보고 조작하는 에이전트 앱(Muse 등)이 기대어도 되는 /console 화면 요소. 바꾸면 manifest 버전을 올린다.
+const UI_CONTRACT = {
+  page: "/console",
+  query: { c: "대화 ID — 이 대화를 연다", session: "Claude 로컬 세션 ID — 그 세션을 이어받는 대화를 연다", token: "콘솔 토큰(설정된 경우)" },
+  elements: {
+    "#console-session": "세션 선택 목록(이름 · 마지막 활동 시각)",
+    "#console-new": "「새 대화」 버튼",
+    "#console-input": "「명령 입력」 글상자",
+    "#console-send": "「보내기」 버튼 — 실행 중에는 눌리지 않음",
+    "#console-cancel": "「중단」 버튼",
+    "#console-retry": "「다시 보내기」 버튼 — 실패했을 때만 보임",
+    "#console-status": "상태 글자: 대기 / 실행 중 / 완료 / 실패 / 중단됨. data-status 속성은 idle|running|done|failed|canceled",
+    "#console-turn-id": "지금 보이는 답의 요청 ID",
+    "#console-answer": "최종 답(일반 텍스트)",
+    "#console-done-mark": "답 끝 완료 표시 — 「— 완료 · 요청 ID …」",
+    "#console-error": "실패 사유(실패했을 때만)",
+    "#console-log": "실행 과정 로그(접혀 있음)",
+  },
+  send: "글상자에 쓰고 「보내기」를 누르거나 Ctrl/⌘+Enter",
+  done: "#console-status 의 data-status 가 running 이 아니게 되면 끝",
+};
+
+function manifest({ baseUrl = "", version = "1", backends = [], authRequired = false } = {}) {
+  return {
+    name: "jira-agent-autopilot console",
+    version,
+    description: "오토파일럿을 대화로 제어하는 콘솔. 화면 조작형 에이전트는 ui 규격을, HTTP 를 부를 수 있는 에이전트는 http 규격을 쓴다.",
+    baseUrl,
+    auth: authRequired ? { type: "token", header: "Authorization: Bearer <token>", query: "token=<token>" } : { type: "none" },
+    backends,
+    ui: UI_CONTRACT,
+    http: {
+      send: { method: "POST", path: "/api/console/send", body: { text: "보낼 명령(필수)", conversation: "이어 갈 대화 ID", session: "이어받을 Claude 로컬 세션 ID", backend: "엔진 ID(기본 claude)", wait: "끝날 때까지 기다릴 최대 초(0~600, 기본 0)" }, returns: "{ok, conversation, turn}. ?format=text 면 답 텍스트만" },
+      turn: { method: "GET", path: "/api/console/turns/:id", query: { wait: "기다릴 최대 초", format: "text 면 답 텍스트만", events: "1 이면 실행 과정 포함" } },
+      stream: { method: "GET", path: "/api/console/turns/:id/stream", returns: "SSE — event: event|answer|status|end" },
+      cancel: { method: "POST", path: "/api/console/turns/:id/cancel" },
+      conversations: { method: "GET", path: "/api/console/conversations" },
+      conversation: { method: "GET", path: "/api/console/conversations/:id" },
+      newConversation: { method: "POST", path: "/api/console/conversations", body: { backend: "엔진 ID", session: "이어받을 Claude 로컬 세션 ID" } },
+      sessions: { method: "GET", path: "/api/console/sessions", query: { all: "1 이면 헤드리스 실행 세션까지" } },
+      backends: { method: "GET", path: "/api/console/backends" },
+    },
+    textFormat: "?format=text 응답 첫 줄은 「상태: <상태> · 요청 ID <id>」, 빈 줄 뒤에 답 본문",
+  };
+}
+
+function turnAsText(t) {
+  const head = `상태: ${STATUS_LABEL[t.status] || t.status} · 요청 ID ${t.id}`;
+  const body = t.status === "running" ? "(아직 실행 중입니다)" : (t.answer || t.error || "(답 없음)");
+  const err = t.status === "failed" && t.answer && t.error ? `\n\n오류: ${t.error}` : "";
+  return `${head}\n\n${body}${err}\n`;
+}
+
+// 토큰 확인. token 이 비어 있으면 누구나 통과(기본).
+function checkToken(token, req) {
+  if (!token) return true;
+  const h = String((req.headers && req.headers.authorization) || "");
+  if (h === `Bearer ${token}`) return true;
+  return String((req.query && req.query.token) || "") === token;
+}
+
+module.exports = {
+  STATUS_LABEL, UI_CONTRACT,
+  parseClaudeStreamLine, splitCommand, findBin,
+  makeClaudeAdapter, makeCommandAdapter,
+  encodeProjectDir, sessionInfo, listLocalSessions, findLocalSession,
+  ConsoleHub, manifest, turnAsText, checkToken,
+};

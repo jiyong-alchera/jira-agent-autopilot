@@ -2440,11 +2440,20 @@ app.post("/api/cleanup/run", async (req, res) => {
   catch (e) { res.status(500).json({ ok: false, message: e.message }); }
 });
 
+// 오토파일럿 콘솔 — 대화로 오토파일럿을 제어(사람·에이전트 앱 공용). 규격: GET /api/console/manifest
+const consoleRoutes = require("./console-routes");
+const CONSOLE_TOKEN = process.env.CONSOLE_TOKEN || "";
+const consoleApp = consoleRoutes.createConsole({ scriptsDir: SCRIPTS_DIR, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "console") });
+consoleRoutes.mountConsole(app, { hub: consoleApp.hub, publicDir: path.join(ROOT, "public"), token: CONSOLE_TOKEN, sessionsOpts: consoleApp.sessionsOpts });
+
 // 정적 프론트
 app.use(express.static(path.join(ROOT, "public")));
 
-app.listen(PORT, () => {
-  console.log(`\n  Jira→Claude 대시보드: http://localhost:${PORT}`);
+// 수신 주소: 비우면 모든 주소(사내망 접속 가능). 이 PC 에서만 열려면 HOST=127.0.0.1
+const HOST = process.env.HOST || "";
+app.listen(PORT, ...(HOST ? [HOST] : []), () => {
+  console.log(`\n  Jira→Claude 대시보드: http://localhost:${PORT}${HOST ? ` (수신 주소 ${HOST})` : " (모든 주소에서 수신)"}`);
+  console.log(`  오토파일럿 콘솔: http://localhost:${PORT}/console${CONSOLE_TOKEN ? " (토큰 필요)" : ""}`);
   console.log(`  스크립트 위치: ${SCRIPTS_DIR}`);
   console.log(`  프로젝트: ${listProjects().length}개`);
   // 구버전 루프 자동 교체: 실행 중이지만 버전 마커가 현재와 다르면(=구버전/마커 없음) 신버전으로 재시작

@@ -712,6 +712,16 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | GET | `/api/jira/issue/:key/attachment/:id` | 카드 첨부 **프록시**(이미지·문서 등 모든 첨부, 백엔드가 Basic auth 로 Jira 에서 받아 원본 `Content-Type` 그대로 스트리밍). 브라우저가 직접 Jira 인증을 못 하므로 `<img>`/다운로드 링크가 이 경로를 사용 |
 | POST | `/api/jira/issue/:key/comment` | 카드에 답변 코멘트 작성(옵션: `replyTo` 인용 답글, `claude-answered` 라벨 추가) |
 | GET / POST | `/api/env` | env 읽기/쓰기 (`?repo=<name>` 시 repo 전용 env, 없으면 프로젝트 공통; 저장 시 `.bak` 백업) |
+| GET | `/console` | **오토파일럿 콘솔 화면** — 대화로 오토파일럿을 제어하는 단독 페이지(사람·화면 조작형 에이전트 앱 공용). `?c=<대화ID>` · `?session=<Claude 세션ID>` · `?token=`. 요소 ID 규격은 [7.6](#76-오토파일럿-콘솔--대화로-제어-에이전트-앱-연동) |
+| GET | `/api/console/manifest` | 콘솔 **연동 규격**(JSON) — 화면 요소 ID(`ui`)·HTTP 규격(`http`)·엔진 목록·인증 방식. 새 에이전트 앱은 이것만 읽고 붙는다. 규격을 바꾸면 `version` 을 올린다 |
+| POST | `/api/console/send` | 콘솔에 명령 보내기. body `{text, conversation?, session?, backend?, wait?}` — `conversation` 없으면 새 대화, `session` 이면 그 Claude 로컬 세션을 이어받음. `wait`(초, 최대 600) 동안 끝나기를 기다린다. 응답 `{conversation, turn}`, `?format=text` 면 「상태 · 요청 ID」 한 줄 + 답 본문(일반 텍스트). 실행 중인 대화에 보내면 409(`turnId`) |
+| GET | `/api/console/turns/:id` | 요청 하나의 상태·답. `?wait=초` · `?format=text` · `?events=1`(실행 과정 포함) |
+| GET | `/api/console/turns/:id/stream` | 요청 하나의 실시간 진행(SSE) — `event`(도구 실행 등) · `answer` · `status` · `end`. 이미 끝난 요청이면 기록을 한 번에 보내고 닫는다 |
+| POST | `/api/console/turns/:id/cancel` | 실행 중인 요청 중단(그 요청의 엔진 프로세스 그룹에 SIGTERM, 5초 뒤 SIGKILL) |
+| GET / POST | `/api/console/conversations` | 콘솔 대화 목록 / 대화 만들기(body `{backend?, session?}` — 같은 Claude 세션이면 기존 대화를 돌려준다) |
+| GET | `/api/console/conversations/:id` | 대화와 요청 전체(`?events=1` 이면 실행 과정 포함) |
+| GET | `/api/console/sessions` | 이어받을 수 있는 **Claude 로컬 세션**(`~/.claude/projects` 중 loop-work 아래에서 시작된 것) — 기본은 사람이 터미널에서 연 대화형 세션(`entrypoint=cli`)만, `?all=1` 이면 헤드리스 실행까지. 제목(ai-title)·마지막 활동·`busy`(2분 안에 쓰임)·이미 이어받은 `conversation` |
+| GET | `/api/console/backends` | 콘솔 엔진 목록과 사용 가능 여부(`claude` · `command`) |
 
 루프를 띄울 때 백엔드가 설정·토큰을 **환경변수로 주입**합니다(아래 [설정 레퍼런스](#5-설정-레퍼런스)).
 
@@ -873,6 +883,11 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | 동시 처리 상한 | `MAX_PARALLEL` | `5` | 한 주기에 동시에 처리하는 카드 수 |
 | 대시보드 주소 | `DASHBOARD_URL` | (대시보드가 주입) | 루프가 REST 탐지(`/api/detect`)를 호출할 백엔드 주소. 비면 claude 탐지 사용 |
 | 라이브 리로드 끄기 | `DASHBOARD_NO_LIVERELOAD` | (없음) | `1` 이면 대시보드 라이브 리로드 비활성화 |
+| 대시보드 수신 주소 | `HOST` | (없음=모든 주소) | `127.0.0.1` 이면 이 PC 에서만 접속. 비우면 사내망에서도 접속된다 |
+| 콘솔 토큰 | `CONSOLE_TOKEN` | (없음) | 설정하면 `/console`·`/api/console/*` 에 토큰 필요(`Authorization: Bearer` 또는 `?token=`). 비우면 인증 없음 |
+| 콘솔 범용 엔진 명령 | `CONSOLE_COMMAND` | (없음) | `command` 엔진으로 쓸 CLI. `{prompt}` 가 있으면 그 자리에, 없으면 표준입력으로 넘긴다(예: `codex exec {prompt}`) |
+| 콘솔 모델 | `CONSOLE_MODEL` | (없음=claude 기본) | 콘솔 `claude` 엔진에 넘길 `--model` |
+| 콘솔 claude 실행 파일 | `CONSOLE_CLAUDE_BIN` | `claude` | 콘솔 `claude` 엔진의 실행 파일 경로 |
 | Anthropic 키 | `ANTHROPIC_API_KEY` | (없음) | 엔진=claude 인증(자격증명 `anthropicApiKey`) |
 | OpenAI 키 | `OPENAI_API_KEY` | (없음) | 엔진=codex 인증(자격증명 `openaiApiKey`) |
 | Gemini 키 | `GEMINI_API_KEY` | (없음) | 엔진=gemini 인증(자격증명 `geminiApiKey`) |
@@ -1038,6 +1053,34 @@ tail -f loop-plan.log loop-build.log
 
 **끄려면** App-Level Token 을 비우면 된다 — 알림은 그대로 오고 버튼만 동작하지 않는다.
 
+### 7.6 오토파일럿 콘솔 — 대화로 제어, 에이전트 앱 연동
+
+대시보드 상단 **[콘솔]** 또는 `http://<이 PC>:4317/console` 에서 오토파일럿에게 말로 지시한다(예: "EKYB 에픽 진행 상황 알려줘", "PHYS-692 다시 시도해"). 서버가 loop-work 폴더에서 엔진(기본 `claude -p`)을 띄우고, 엔진은 대시보드 API·Atlassian MCP·`gh` 로 일한 뒤 답을 돌려준다. 엔진이 따르는 규칙은 `dashboard/console-guide.md`(매 실행에 시스템 프롬프트로 붙음) — 실행 중인 서버·러너를 함부로 끄지 않기, 되돌리기 어려운 일은 분명히 요청됐을 때만 등.
+
+**구조 — 위아래로 열려 있다** (`dashboard/console.js` · `console-routes.js`)
+
+```
+[클라이언트] 사람 · 화면 조작형 에이전트(Muse 등) · HTTP 를 부르는 에이전트
+      │  화면 규격(/console 요소 ID)  또는  HTTP 규격(/api/console/*)   ← GET /api/console/manifest 가 둘 다 알려 줌
+[콘솔 허브] 대화·요청 관리, 기록 저장(repos/.state/console/<대화ID>.json), 실행 중 1건 제한
+      │  어댑터 규격: available() · command({text,sessionId,guide}) · parse(line)
+[엔진] claude(--resume 으로 대화 이어 감) · command(범용 CLI, CONSOLE_COMMAND)
+```
+
+- **대화 이어 가기**: claude 는 첫 실행의 세션 ID 를 기억해 다음 요청에 `--resume` 한다. 이어 갈 수단이 없는 엔진(`command`)에는 최근 5개 문답을 프롬프트 앞에 붙인다.
+- **Claude 로컬 세션 이어받기**: 세션 목록의 「Claude 로컬 세션」에서 고르면(또는 `?session=<ID>`) 터미널에서 쓰던 그 대화 기록에 이어서 명령한다. 2분 안에 다른 곳에서 쓰인 세션이면 기록이 섞일 수 있다고 경고한다.
+- **새 엔진 붙이기**: `console.js` 에 `make<이름>Adapter()` 를 만들어 `console-routes.js` 의 `adapters` 에 넣는다. 단순 CLI 는 코드 없이 `CONSOLE_COMMAND="codex exec {prompt}"` 처럼 설정만으로 `command` 엔진이 된다.
+
+**에이전트 앱 연동 규격**
+
+- *화면 조작형*(Muse 처럼 브라우저를 보고 누르는 앱): `/console` 의 고정 요소만 쓰면 된다 — `#console-input`(명령 입력) → `#console-send`(보내기, 실행 중엔 눌리지 않음) → `#console-status` 의 `data-status` 가 `running` 이 아니게 되면 `#console-answer`(최종 답, 일반 텍스트)를 읽는다. 답 끝 `#console-done-mark` 에 「— 완료 · 요청 ID …」, 실패면 `#console-error` 와 `#console-retry`(다시 보내기). 상태는 색이 아니라 글자(대기/실행 중/완료/실패/중단됨)로, 시작 시각·경과 시간과 함께 보인다. 새로고침해도 주소의 `?c=` 로 같은 대화가 열린다.
+- *HTTP 호출형*: `POST /api/console/send?format=text` 에 `{"text":"…","wait":180}` 을 보내면 끝난 답이 일반 텍스트로 온다. 이어 묻기는 응답의 `conversation` 을 넣는다. 긴 일은 `wait` 없이 보내고 `GET /api/console/turns/<id>?wait=60&format=text` 로 받는다.
+- 화면 요소 ID 와 HTTP 경로는 manifest 의 `version` 으로 묶인 약속이다. 바꾸면 버전을 올리고 이 절과 테스트(`test/console.test.js` — 화면 파일에 규격 ID 가 다 있는지 검사)를 함께 고친다.
+
+**바깥에서 쓰기**: 서버는 기본으로 모든 주소에서 받으므로 같은 사내망에서는 `http://<이 PC IP>:4317/console` 로 열린다. 회사 밖 인터넷에서는 공유기 포트 개방이나 터널(Cloudflare Tunnel · Tailscale 등)이 따로 필요하다. 휴대폰 → 에이전트 앱(Muse 모바일) → 이 PC 의 에이전트 앱이 브라우저로 콘솔 조작 → 답을 휴대폰으로 전달하는 흐름도 같은 규격을 쓴다.
+
+**보안 스위치(기본 꺼짐)**: `HOST=127.0.0.1` 이면 이 PC 에서만 열린다. `CONSOLE_TOKEN=<값>` 이면 콘솔 화면·API 에 `Authorization: Bearer <값>` 또는 `?token=<값>` 이 필요하다(화면은 처음 한 번 `?token=` 으로 열면 브라우저에 기억). 둘 다 비우면 **같은 네트워크의 누구나 이 PC 사용자 권한으로 엔진을 실행시킬 수 있다** — [10. 보안](#10-보안).
+
 ---
 
 ## 8. 인증 구조
@@ -1098,6 +1141,9 @@ loop-work/                     # (= 저장소 루트)
 └─ dashboard/
    ├─ server.js                # Express 백엔드 (라우팅·루프·Jira REST)
    ├─ lib.js                   # 순수 로직 + 프로젝트 스토어 (단위 테스트 대상)
+   ├─ console.js               # 오토파일럿 콘솔 허브 · 엔진 어댑터 · Claude 로컬 세션 목록 · 연동 규격(manifest)
+   ├─ console-routes.js        # 콘솔 HTTP 라우트(/console · /api/console/*)
+   ├─ console-guide.md         # 콘솔 엔진에 붙는 시스템 프롬프트(규칙·API 안내)
    ├─ lib-docker.js            # 끝난 카드의 Docker 자원(컨테이너 · 볼륨 · 이미지) 고르기 · 지우기
    ├─ slack-socket.js          # Slack 버튼 클릭 수신(Socket Mode) → 대시보드 API 실행
    ├─ test/lib.test.js         # 단위 테스트 (node:test) — `npm test`
@@ -1117,6 +1163,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ test/slack-actions.test.js # Slack 버튼 블록 생성(한 줄 5개·최대 10개)·payload 디코드·권한 판정·카드 다시 시도/선택 버튼 테스트
    ├─ package.json
    ├─ public/index.html        # React 대시보드 (CDN)
+   ├─ public/console.html      # 오토파일럿 콘솔 화면(요소 ID 는 연동 규격)
    ├─ projects.json            # 프로젝트 목록(설정) (gitignore)
    ├─ project-credentials.json # 프로젝트별 토큰, 권한 600 (gitignore)
    ├─ config.json/credentials.json  # (레거시) 최초 1회 projects.json 으로 마이그레이션
@@ -1130,7 +1177,7 @@ loop-work/                     # (= 저장소 루트)
 - `work.env`, `dashboard/config.json`, `dashboard/credentials.json`, `*.log`, `repos/`, `node_modules/`는
   `.gitignore`로 커밋에서 제외됩니다.
 - `credentials.json`은 로컬 평문 저장(권한 600). 공용 PC에서는 사용을 피하세요.
-- 대시보드는 로컬 전용입니다. 포트를 외부에 노출하지 마세요.
+- 대시보드는 기본으로 **모든 주소에서 접속을 받고 인증이 없습니다**(사내망의 누구나 열 수 있음). 특히 [오토파일럿 콘솔](#76-오토파일럿-콘솔--대화로-제어-에이전트-앱-연동)은 이 PC 사용자 권한으로 엔진(claude, 권한 모드는 사용자 설정)을 실행시키므로, 믿을 수 없는 네트워크에서는 `HOST=127.0.0.1` 또는 `CONSOLE_TOKEN` 을 켜세요. 인터넷에 포트를 직접 열지 마세요(필요하면 인증이 있는 터널).
 - Sentry 자동 처리의 환경 접근 정보(`env-access/`)는 로컬 평문(권한 600, gitignore)이며 Jira·PR 로 나가지 않습니다. 에이전트에게는
   '조회·재현만' 을 지시하지만 **프롬프트 지시일 뿐 기술적 차단이 아니므로**, 특히 prod 는 반드시 **읽기 전용 계정**으로 등록하세요.
 - `work.env`는 대상 repo로 복사되므로, 대상 repo의 `.gitignore`가 해당 파일명을 막는지 확인하세요(이중 안전).
@@ -1326,6 +1373,7 @@ approve 가 리뷰 없이 바로 멈췄다(AML-12). 이미 승인된 PR 은 다�
 
 
 - **오토파일럿 부하 모니터의 한계**: 메모리는 프로세스 RSS 합이라 공유 메모리가 중복으로 셀 수 있고, Docker 컨테이너 안의 부하(PostgreSQL 컨테이너 등)는 카드가 아니라 「기타」의 Docker VM 으로 잡힌다. 러너가 띄운 프로세스가 부모를 떠나(`setsid`·데몬화) 명령줄에 작업 폴더 경로도 없으면 「기타」로 빠진다. 추이는 서버 메모리에만 30분 보관하므로 재시작하면 비워진다.
+- **오토파일럿 콘솔의 한계**: 인증은 선택적 토큰 하나뿐(사용자 구분·권한 단계 없음). 같은 Claude 세션을 터미널과 콘솔에서 동시에 쓰면 대화 기록이 섞인다(경고만 한다). 실행 중인 요청은 서버를 재시작하면 끊기고 「실패 — 서버가 다시 시작되어 실행이 끊겼습니다」로 남는다. 화면 조작형 에이전트 앱(Muse 등)은 화면을 읽어 동작하므로 요소 ID 규격이 바뀌면 깨진다 — manifest `version` 으로 알린다.
 - ~~**멱등성**: PR/완료처리 중간 실패 시 중복 브랜치·PR 가능~~ → ✅ 구현됨: build 전 `git ls-remote`/`gh pr list` 가드로 기존 브랜치·PR 있으면 SKIP (4.1 참고).
 - ~~**실패 처리**: 실패 카드가 무한 재시도~~ → ✅ 구현됨: 카드별 실패 카운터 + `MAX_RETRIES` 초과 시 `claude-failed` 라벨/실패 코멘트, detect JQL 에서 제외 (4.1/4.2 참고).
 - ~~**clone 클린업**: build 시작 시 `git reset --hard`/`clean`으로 이전 잔여 상태 정리~~ → ✅ 구현됨: 매 실행 fetch 후 `reset --hard` + `clean -fd` + `reset --hard origin/<base>` 로 정렬 (4.1 step 4 참고).

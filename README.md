@@ -55,6 +55,7 @@ Jira 카드를 자동 탐지해 **Claude로 개발 → PR 생성 → 카드 완�
   **'리뷰 승인 후 자동 병합'**(기본 꺼짐)을 켜면 승인된 PR 을 지정 시간(기본 60분) 뒤 자동 병합해 완전 무인으로 돌릴 수도 있다.
   **'중단 시 자동 재시도'**(기본 꺼짐)를 켜면 토큰(사용량 한도) 소진처럼 시간이 지나면 풀리는 중단을 해제 시각에 맞춰 자동 재개한다.
   **'base 충돌 시 자동 해소·재푸시'**(기본 꺼짐)를 켜면 병합 대기 중 충돌난 PR 을 지정 시간(기본 15분) 뒤 rebase 로 해소·검증·force-push 하고 승인 무효화 후 재리뷰까지 이어간다 — 대시보드·Slack 버튼으로 즉시 시킬 수도 있다.
+- **💬 오토파일럿 콘솔**(`/console`): 오토파일럿에게 말로 지시하고 답을 받는다(엔진 기본 `claude`, 대화 이어 가기·터미널 Claude 세션 이어받기). 화면 요소 ID·HTTP 규격을 `GET /api/console/manifest` 로 고정해 **Muse 같은 에이전트 앱이 화면이나 API 로 붙을 수 있다** — 휴대폰 → 에이전트 앱 → 콘솔 → 오토파일럿. 상세는 `DOCUMENTATION.md` 7.6.
 - **처리 이력**: 처리한 카드/시각/결과/PR·브랜치 기록 표.
 - **실시간 로그**: `loop-plan/build/review/epic.log` tail + 비우기. 모든 섹션은 접기/펼치기, 핫리로드(`npm run dev`) 지원.
 
@@ -103,4 +104,4 @@ npm test           # 단위 테스트 (node:test, 무설치) — lib.js 순수 �
   `history.jsonl`, `loop-*.pid`, `agent-logs/` 는 `.gitignore` 로 커밋에서 제외됩니다.
 - 토큰(Anthropic/GitHub/Atlassian/Slack)은 `dashboard/credentials.json`(권한 600)에 로컬 저장되며 UI 에선 마스킹됩니다.
 - `work.env` 는 대상 repo 로 복사되며, clone 의 `.git/info/exclude` 에 자동 등록되어 실수로 커밋되지 않습니다.
-- 대시보드는 로컬 전용입니다. 포트를 외부에 노출하지 마세요.
+- 대시보드는 기본으로 모든 주소에서 접속을 받고 인증이 없습니다. 콘솔은 이 PC 사용자 권한으로 claude 를 실행하므로, 믿을 수 없는 네트워크에서는 `HOST=127.0.0.1` 또는 `CONSOLE_TOKEN` 을 켜세요.
