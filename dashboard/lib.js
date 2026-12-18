@@ -1589,8 +1589,19 @@ function rebaseMergeUnsupported(stderr) {
   return /can(?:'|no)t be rebased|rebase merges? (?:is|are) not allowed/i.test(String(stderr || ""));
 }
 
+// 리뷰 루프 진행 줄(">> [KEY] …") 가운데 마지막 것. 리뷰 에이전트가 아직 안 돌았을 때 review 탭에 지금 단계를 보여 준다.
+function reviewLoopStage(text, key) {
+  const tag = `>> [${key}]`;
+  const lines = String(text || "").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i].trim();
+    if (l.startsWith(tag)) return l.slice(tag.length).trim();
+  }
+  return null;
+}
+
 module.exports = {
-  epicOwnedBy,
+  epicOwnedBy, reviewLoopStage,
   DEFAULT_CREDS, readJson, writeJson, slugify, triggerClause, detectJql,
   adfToText, adfSegments, toADF, mdInline, mdToADF, buildReplyADF, maskCreds, applyCreds, createStore, doneStatusList, effectiveDoneStatuses,
   REPO_LABEL_PREFIX, repoNameFromUrl, normalizeRepos, cardRepos, epicPrepareLabelDiff, REVIEW_APPROVED_MARKER,

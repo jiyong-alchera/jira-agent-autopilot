@@ -380,3 +380,16 @@ test("projectRulesInstr: 대시보드·루프 env 와 에이전트·리뷰 프�
   const server = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
   assert.ok(server.includes("env.PROJECT_RULES_INSTR = lib.projectRulesInstr(cfg.agentRules)"), "server.js scriptEnv 에 규칙이 빠졌습니다");
 });
+
+test("reviewLoopStage: 해당 카드의 마지막 리뷰 루프 진행 줄", () => {
+  const text = [
+    ">> [PHYS-774] 리뷰 승인 루프 시작 · x#718",
+    ">> [PHYS-7741] 다른 카드",
+    ">> [PHYS-774] === 루프 1/5 회차: 재리뷰 전 CI 확정 대기(최대 60분) ===",
+    "  - 들여쓴 다른 줄",
+    "[2026-12-18] [epic X] 무관",
+  ].join("\n");
+  assert.strictEqual(lib.reviewLoopStage(text, "PHYS-774"), "=== 루프 1/5 회차: 재리뷰 전 CI 확정 대기(최대 60분) ===");
+  assert.strictEqual(lib.reviewLoopStage(text, "AML-1"), null);
+  assert.strictEqual(lib.reviewLoopStage("", "PHYS-774"), null);
+});

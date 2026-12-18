@@ -2237,6 +2237,23 @@ app.post("/api/jira/issue", async (req, res) => {
   } catch (e) { fail(res, e); }
 });
 
+// 리뷰 루프는 에픽 러너(loop-epic.log)나 review 루프(loop-review.log)의 출력에 진행 줄을 남긴다. 끝부분만 읽는다.
+function reviewStageFromLoopLogs(key) {
+  for (const name of ["loop-epic.log", "loop-review.log"]) {
+    try {
+      const p = path.join(SCRIPTS_DIR, name);
+      const size = fs.statSync(p).size;
+      const len = Math.min(size, 2 * 1024 * 1024);
+      const buf = Buffer.alloc(len);
+      const fd = fs.openSync(p, "r");
+      try { fs.readSync(fd, buf, 0, len, size - len); } finally { fs.closeSync(fd); }
+      const stage = lib.reviewLoopStage(buf.toString("utf8"), key);
+      if (stage) return stage;
+    } catch {}
+  }
+  return null;
+}
+
 // 카드별 claude 실행 로그
 app.get("/api/claude-log/:key/:phase", (req, res) => {
   const { key, phase } = req.params;
@@ -2245,7 +2262,13 @@ app.get("/api/claude-log/:key/:phase", (req, res) => {
   try {
     const { cfg } = resolveProject(req);
     const p = path.join(cfg.workDir || SCRIPTS_DIR, "agent-logs", `${key}-${phase}.log`);
-    if (!fs.existsSync(p)) return res.json({ ok: true, log: "(아직 claude 실행 로그가 없습니다)" });
+    if (!fs.existsSync(p)) {
+      if (phase === "review") {
+        const stage = reviewStageFromLoopLogs(key);
+        if (stage) return res.json({ ok: true, log: `(리뷰 에이전트가 아직 실행되지 않았습니다)\n\n지금 단계: ${stage}\n\n리뷰 루프는 PR 의 CI 가 끝난 뒤 리뷰를 시작합니다. 리뷰가 시작되면 이 탭에 실행 로그가 나옵니다.` });
+      }
+      return res.json({ ok: true, log: "(아직 claude 실행 로그가 없습니다)" });
+    }
     const lines = Math.min(parseInt(req.query.lines || "500", 10), 5000);
     res.json({ ok: true, log: fs.readFileSync(p, "utf8").split("\n").slice(-lines).join("\n") });
   } catch (e) { fail(res, e); }
