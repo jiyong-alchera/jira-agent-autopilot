@@ -5,47 +5,57 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>실행 장비 · 오토파일럿</title>
 <style>
-  :root { --bg:#f7f7f8; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#dcdce0; --accent:#2f5bd3; --ok:#1d7a3a; --bad:#b3261e; --warn:#8a5a00; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#17181a; --card:#212226; --ink:#ececef; --muted:#a2a2a8; --line:#3a3b40; --accent:#7ea2ff; --ok:#6fd08c; --bad:#ff8a80; --warn:#f0c060; } }
+  /* 자동화 대시보드(Tailwind slate · indigo 다크 테마)와 같은 색 · 간격 */
+  :root { --bg:#0b1020; --card:rgba(15,23,42,.7); --card2:#1e293b; --ink:#f1f5f9; --muted:#94a3b8; --line:#334155; --line2:#475569;
+    --accent:#4f46e5; --accent2:#6366f1; --ok:#34d399; --bad:#fb7185; --warn:#fcd34d; }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
-  main { max-width:1100px; margin:0 auto; padding:20px 16px 60px; }
-  h1 { font-size:20px; margin:0 0 4px; }
-  h2 { font-size:16px; margin:28px 0 10px; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.55 ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  main { max-width:1280px; margin:0 auto; padding:32px 24px 60px; }
+  a { color:#a5b4fc; }
+  h1 { font-size:24px; font-weight:700; margin:0 0 4px; display:flex; align-items:center; gap:8px; }
+  h1 .nav { font-size:14px; font-weight:600; padding:4px 12px; border-radius:8px; background:#334155; color:#fff; text-decoration:none; }
+  h1 .nav:hover { background:#475569; }
+  h2 { font-size:18px; font-weight:600; margin:24px 0 10px; }
   .hint { color:var(--muted); font-size:13px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:10px 0; }
-  form { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; align-items:end; }
-  label { display:grid; gap:4px; font-size:13px; font-weight:600; }
-  input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:16px; }
-  button { font:inherit; color:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); cursor:pointer; font-weight:600; min-height:40px; }
-  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
-  button:disabled { opacity:.5; cursor:default; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin:0 0 20px; }
+  form { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; align-items:end; }
+  label { display:grid; gap:4px; font-size:13px; font-weight:500; color:#cbd5e1; }
+  input, select { font:inherit; color:var(--ink); background:var(--card2); border:1px solid var(--line2); border-radius:8px; padding:7px 10px; font-size:14px; }
+  input:focus, select:focus { outline:none; border-color:#818cf8; }
+  input::placeholder { color:#64748b; }
+  button { font:inherit; color:#fff; padding:7px 14px; border-radius:8px; border:0; background:#334155; cursor:pointer; font-weight:500; font-size:13px; transition:background .15s; }
+  button:hover:not(:disabled) { background:#475569; }
+  button.primary { background:var(--accent); } button.primary:hover:not(:disabled) { background:var(--accent2); }
+  button:disabled { opacity:.4; cursor:default; }
   .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   .head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; align-items:baseline; }
-  .st { font-weight:700; }
+  .head b, .head strong { font-size:16px; }
+  .st { font-weight:600; font-size:13px; }
   .st.online { color:var(--ok); } .st.offline,.st.auth-failed,.st.host-key-changed { color:var(--bad); } .st.host-key-pending,.st.trusted { color:var(--warn); }
-  .tag { display:inline-block; font-size:12px; padding:1px 8px; border-radius:999px; border:1px solid var(--line); margin:2px 4px 2px 0; }
-  dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 14px; margin:10px 0; font-size:14px; }
-  dt { color:var(--muted); } dd { margin:0; overflow-wrap:anywhere; }
-  code { font-family:ui-monospace,Menlo,monospace; font-size:13px; overflow-wrap:anywhere; }
-  .keys { border-left:3px solid var(--warn); padding:8px 12px; margin:10px 0; }
-  .err { color:var(--bad); font-size:14px; }
-  #msg { min-height:20px; font-size:14px; }
-  .live { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:10px 18px; margin:12px 0 4px; }
-  .meter { font-size:13px; }
+  .tag { display:inline-block; font-size:11px; padding:2px 8px; border-radius:6px; background:rgba(51,65,85,.7); color:#e2e8f0; margin:2px 4px 2px 0; }
+  dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 14px; margin:12px 0; font-size:13px; }
+  dt { color:var(--muted); } dd { margin:0; overflow-wrap:anywhere; color:#e2e8f0; }
+  code { font-family:ui-monospace,Menlo,monospace; font-size:12px; overflow-wrap:anywhere; color:#c7d2fe; }
+  .keys { border-left:3px solid var(--warn); background:rgba(245,158,11,.06); border-radius:0 8px 8px 0; padding:8px 12px; margin:10px 0; }
+  .err { color:var(--bad); font-size:13px; }
+  #msg { min-height:20px; font-size:13px; color:#a5b4fc; }
+  .live { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin:14px 0 4px; }
+  .meter { font-size:12px; color:var(--muted); background:rgba(30,41,59,.6); border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
   .meter .top { display:flex; justify-content:space-between; gap:8px; }
-  .meter .top b { font-size:15px; }
-  .track { height:8px; border-radius:4px; background:var(--line); overflow:hidden; margin-top:4px; }
-  .track i { display:block; height:100%; border-radius:4px; background:var(--accent); }
-  .track i.hot { background:var(--bad); }
-  .jobs { margin-top:10px; } .jobs summary { cursor:pointer; font-size:13px; }
+  .meter .top b { font-size:16px; color:var(--ink); font-weight:600; }
+  .track { height:6px; border-radius:3px; background:#334155; overflow:hidden; margin-top:6px; }
+  .track i { display:block; height:100%; border-radius:3px; background:var(--accent2); }
+  .track i.hot { background:#f43f5e; }
+  .jobs { margin-top:12px; border-top:1px solid var(--line); padding-top:8px; } .jobs summary { cursor:pointer; font-size:13px; color:#cbd5e1; }
   .jobs table { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
-  .jobs th, .jobs td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line, #e5e7eb); vertical-align:top; }
-  .spark { display:block; width:100%; height:44px; margin-top:4px; color:var(--accent); }
+  .jobs th { color:var(--muted); font-weight:500; }
+  .jobs th, .jobs td { text-align:left; padding:6px; border-bottom:1px solid rgba(51,65,85,.6); vertical-align:top; }
+  .jobs td button { padding:3px 10px; font-size:12px; }
+  .spark { display:block; width:100%; height:44px; margin-top:4px; color:#818cf8; }
   .spark .tip { font-size:11px; fill:var(--ink); }
-  .busy { color:var(--bad); font-weight:700; font-size:14px; }
+  .busy { color:var(--bad); font-weight:600; font-size:13px; }
   .projsum { margin-top: 8px; display: grid; gap: 4px; font-size: 12px; }
-  .projsum b { display: inline-block; width: 64px; color: #94a3b8; font-weight: 500; }
+  .projsum b { display: inline-block; width: 64px; color: var(--muted); font-weight: 500; }
   .projsum .tag.ok { background: rgba(16,185,129,.15); color: #6ee7b7; }
   .projsum .tag.need { background: rgba(245,158,11,.12); color: #fcd34d; }
   .projsum .tag button { margin-left: 4px; padding: 1px 6px; font-size: 11px; }
@@ -53,8 +63,7 @@
 </head>
 <body>
 <main>
-<p style="margin:0 0 6px"><a href="/" style="color:#94a3b8;font-size:13px">← 대시보드로</a></p>
-<h1>실행 장비</h1>
+<h1>실행 장비 <a class="nav" href="/">← 대시보드</a></h1>
 <p class="hint">오토파일럿이 SSH 키로 접속해 빌드·테스트를 돌릴 사내 기기입니다. 기기에는 로그인·토큰을 두지 않고, 비밀번호 인증은 쓰지 않습니다. 메인 디바이스의 공개키가 기기의 <code>~/.ssh/authorized_keys</code>(Windows 관리자 계정은 <code>C:\ProgramData\ssh\administrators_authorized_keys</code>)에 있어야 합니다. Windows 는 「선택적 기능」에서 OpenSSH 서버를 켜 두세요.</p>
 
 <h2>기기 추가</h2>
