@@ -370,8 +370,11 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     const d = find(id);
     if (!d || !d.hostKeys) return null;
     const at = now();
-    const r = await exec("ssh", sshArgs(d, knownHosts, ["-T"]).concat(RS.shellArgs(d)), { input: RS.isWindows(d) ? RS.METRICS_PS1 : METRICS_SCRIPT, timeout: RS.isWindows(d) ? 40000 : 20000 });
-    const m = r.code === 0 ? parseMetrics(r.stdout, at) : null;
+    const once = () => exec("ssh", sshArgs(d, knownHosts, ["-T"]).concat(RS.shellArgs(d)), { input: RS.isWindows(d) ? RS.METRICS_PS1 : METRICS_SCRIPT, timeout: RS.isWindows(d) ? 40000 : 20000 });
+    let r = await once();
+    let m = r.code === 0 ? parseMetrics(r.stdout, at) : null;
+    // SSH 다중화 연결이 바뀌는 순간 등에 빈 출력이 한 번씩 온다 — 곧바로 한 번 더 받아 본다.
+    if (!m) { r = await once(); m = r.code === 0 ? parseMetrics(r.stdout, at) : null; }
     if (m) {
       const ld = buildLoad(r.stdout, m);
       loads.set(id, ld);
@@ -382,8 +385,10 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
       if (d.status !== "online" && d.specs) { d.status = "online"; d.lastError = ""; save(); }
     } else {
       const msg = (r.stderr || r.stdout || "").trim().split("\n").slice(-2).join(" / ").slice(0, 300);
-      live.set(id, { at, ok: false, error: msg || `종료 코드 ${r.code}` });
-      if (d.status === "online") { d.status = "offline"; d.lastError = msg; save(); }
+      const fails = ((live.get(id) || {}).fails || 0) + 1;
+      live.set(id, { ...(live.get(id) || {}), at, ok: false, fails, error: msg || (r.code === 0 ? "지표 출력이 비어 있음" : `종료 코드 ${r.code}`) });
+      // 두 번 연속(재시도 포함 네 번) 실패해야 「연결 안 됨」 — 순간적인 실패로 상태가 깜빡이지 않게.
+      if (d.status === "online" && fails >= 2) { d.status = "offline"; d.lastError = msg; save(); }
     }
     flushMetrics(false);
     return live.get(id);

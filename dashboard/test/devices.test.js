@@ -169,6 +169,8 @@ test("지표 수집: 이력 보관 · 24시간 지난 값 버림 · 실패 시 �
   assert.strictEqual(again.metrics(d.id, { hours: 24 }).length, 1, "재시작 뒤에도 이력이 남는다");
   sshOut = { code: 255, stdout: "", stderr: "ssh: connect to host 192.168.2.10 port 22: Host is down" };
   t += 60000; await devs.sampleAll();
+  assert.strictEqual(devs.get(d.id).status, "online", "한 번 실패로는 연결 안 됨으로 바꾸지 않는다");
+  t += 60000; await devs.sampleAll();
   assert.strictEqual(devs.get(d.id).status, "offline");
   assert.match(devs.get(d.id).live.error, /Host is down/);
   sshOut = { code: 0, stdout: "cpu=5\nmetrics=ok" };
