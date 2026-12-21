@@ -162,7 +162,7 @@ function merge(list) {
 }
 
 // 감지한 도구 → 기기 매칭 능력(tool:<probe 이름>)
-const CAP = { go: "tool:go", node: "tool:node", pnpm: "tool:pnpm", yarn: "tool:yarn", java: "tool:java", maven: "tool:mvn", python: "tool:python3", uv: "tool:uv",
+const CAP = { go: "tool:go", node: "tool:node", pnpm: "tool:corepack", yarn: "tool:corepack", java: "tool:java", maven: "tool:mvn", python: "tool:python3", uv: "tool:uv",
   docker: "tool:docker", "docker-compose": "tool:docker", "android-sdk": "tool:sdkmanager", xcode: "tool:xcodebuild", cocoapods: "tool:pod", rust: "tool:cargo", dotnet: "tool:dotnet" };
 const needsOf = (tc) => [...new Set(Object.keys(tc || {}).map((k) => CAP[k]).filter(Boolean))];
 
