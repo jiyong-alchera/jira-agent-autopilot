@@ -478,6 +478,16 @@ function epicBlockers(issuelinks, cfg) {
       return { key: l.inwardIssue.key, status: st.name || "", done: !!done };
     });
 }
+// 'blocked 는 blocker 에 막힘' 연결을 만드는 요청 본문. Jira 는 outwardIssue 쪽이 'is blocked by' 로 읽힌다
+// (2026-12-21 EKYB-1817/1816 으로 확인 — 반대로 넣으면 선행 카드가 막힌 것으로 걸린다).
+function blockerLinkBody(blocked, blocker) {
+  return { type: { name: "Blocks" }, inwardIssue: { key: blocker }, outwardIssue: { key: blocked } };
+}
+// 대기 표시에서 밝힌 선행 카드를 Jira 연결로 남길지. 자기 자신·키 형식이 아닌 값·이미 걸린 선행이면 건너뛴다.
+function shouldLinkBlocker(blocked, blocker, existing) {
+  if (!/^[A-Z][A-Z0-9]*-\d+$/.test(String(blocker || "")) || blocker === blocked) return false;
+  return !(existing || []).some((b) => b && b.key === blocker);
+}
 const pendingBlockers = (t) => ((t && t.blockedBy) || []).filter((b) => !b.done);
 // 태스크의 남은 단계 판정 — 라벨/상태로 '어디부터 하면 되는지'를 정한다(중단 후 재개·중복 실행 방지).
 function epicTaskStep(task, cfg) {
@@ -1612,7 +1622,7 @@ function reviewLoopStage(text, key) {
 }
 
 module.exports = {
-  epicOwnedBy, reviewLoopStage, oldLogFiles, agentLogKey, CONSOLE_RETENTION_DAYS_DEFAULT, CONSOLE_AUTO_ARCHIVE_HOURS_DEFAULT,
+  epicOwnedBy, reviewLoopStage, blockerLinkBody, shouldLinkBlocker, oldLogFiles, agentLogKey, CONSOLE_RETENTION_DAYS_DEFAULT, CONSOLE_AUTO_ARCHIVE_HOURS_DEFAULT,
   DEFAULT_CREDS, readJson, writeJson, slugify, triggerClause, detectJql,
   adfToText, adfSegments, toADF, mdInline, mdToADF, buildReplyADF, maskCreds, applyCreds, createStore, doneStatusList, effectiveDoneStatuses,
   REPO_LABEL_PREFIX, repoNameFromUrl, normalizeRepos, cardRepos, epicPrepareLabelDiff, REVIEW_APPROVED_MARKER,

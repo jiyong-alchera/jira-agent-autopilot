@@ -1370,3 +1370,12 @@ test("대기 표시로 끝난 build 는 미완료가 아니다: 셸 판정 패�
   const parkedExit = sh.indexOf('elif [[ "${RESULT}" == "parked" ]]; then');
   assert.ok(parkedExit > 0 && parkedExit < sh.indexOf('count=$(( $(cat "${FAIL_FILE}"'));
 });
+
+test("blockerLinkBody / shouldLinkBlocker: 대기 사유의 선행 카드를 'is blocked by' 로 건다", () => {
+  assert.deepStrictEqual(lib.blockerLinkBody("EKYB-1817", "EKYB-1816"), { type: { name: "Blocks" }, inwardIssue: { key: "EKYB-1816" }, outwardIssue: { key: "EKYB-1817" } });
+  assert.strictEqual(lib.shouldLinkBlocker("EKYB-1817", "EKYB-1816", []), true);
+  assert.strictEqual(lib.shouldLinkBlocker("EKYB-1817", "EKYB-1816", [{ key: "EKYB-1816", done: false }]), false);
+  assert.strictEqual(lib.shouldLinkBlocker("EKYB-1817", "EKYB-1817", []), false);
+  assert.strictEqual(lib.shouldLinkBlocker("EKYB-1817", "선행", []), false);
+  assert.strictEqual(lib.shouldLinkBlocker("EKYB-1817", "", []), false);
+});

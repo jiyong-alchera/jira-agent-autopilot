@@ -157,6 +157,23 @@ async function jira(method, urlPath, body) {
   if (!r.ok) throw new Error(`Jira ${method} ${urlPath} → ${r.status}: ${txt.slice(0, 200)}`);
   return txt ? JSON.parse(txt) : {};
 }
+// 에이전트가 'WAIT_FOR: <선행 카드>' 로 밝힌 선행 관계를 Jira 'is blocked by' 연결로 남긴다.
+// 다음에 에픽을 돌릴 때 러너가 그 카드를 처음부터 건너뛰어, 시작했다가 대기로 빠지는 헛실행을 막는다.
+const LINKED_BLOCKERS = new Set();
+async function linkBlocker(blocked, blocker) {
+  const id = `${blocked}<${blocker}`;
+  if (LINKED_BLOCKERS.has(id)) return;
+  LINKED_BLOCKERS.add(id);
+  try {
+    const cur = await jira("GET", `/rest/api/3/issue/${encodeURIComponent(blocked)}?fields=issuelinks`);
+    if (!lib.shouldLinkBlocker(blocked, blocker, lib.epicBlockers(cur.fields && cur.fields.issuelinks, cfg))) return;
+    await jira("POST", "/rest/api/3/issueLink", lib.blockerLinkBody(blocked, blocker));
+    log(`선행 관계 연결: ${blocked} is blocked by ${blocker} (대기 사유에서)`);
+  } catch (e) {
+    LINKED_BLOCKERS.delete(id);
+    log(`[warn] 선행 관계 연결 실패 ${blocked} ← ${blocker}: ${e.message}`);
+  }
+}
 const jiraSearch = (jql) => jira("POST", "/rest/api/3/search/jql", { jql, maxResults: 100, fields: ["summary", "labels", "status", "created", "updated", "issuelinks"] });
 const addLabels = (key, labels) => jira("PUT", `/rest/api/3/issue/${encodeURIComponent(key)}`, { update: { labels: labels.map((l) => ({ add: l })) } });
 // 한 번의 PUT 으로 추가·제거를 함께 적용(중간 상태가 남지 않게).
@@ -1185,6 +1202,7 @@ async function failureNotice(r, tail) {
         : p.waitFor ? `선행 카드 ${p.waitFor} 완료 대기 — ${p.reason || ""} (끝나면 바로, 늦어도 ${at2} 에 다시 시도)`
         : `${p.reason || "시각 대기"} — ${at2} 에 다시 시도`;
       if (p.waitFor) WAITERS.set(r.key, p.waitFor); else WAITERS.delete(r.key);
+      if (p.waitFor) linkBlocker(r.key, p.waitFor);
       setWorker(r.key, { status: "waiting", step: r.step, reason: what, wakeAt: at, parkKind: p.kind });
       log(`대기: ${r.key} · ${r.step} — ${what} (${count}회째)`);
       history(r.key, "parked");
