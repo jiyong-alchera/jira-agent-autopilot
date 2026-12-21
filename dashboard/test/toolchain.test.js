@@ -125,3 +125,17 @@ test("deviceSetup.status: 기기 능력으로 운용 가능 · 부족 도구 계
   assert.strictEqual(st.b.ready, false); assert.deepStrictEqual(st.b.missing, ["docker"]);
   assert.strictEqual(st.c.ready, false); assert.strictEqual(st.c.analyzed, false);
 });
+
+test("projectToolchains: OS 비호환 기록 · 다시 분석해도 유지 · 지우기", async () => {
+  const s = store([{ id: "p", repos: [{ name: "a", url: "u/a" }] }]);
+  const pt = createProjectToolchains({ ...s, normalizeRepos: norm, credsOf: () => ({}), llmFor: () => null,
+    analyze: async (repo) => ({ method: "rules", url: repo.url, ref: repo.baseBranch, toolchain: {} }) });
+  pt.onProjectSaved("p"); await tick();
+  assert.ok(pt.addIncompat("p", "a", "windows", { reason: "make 전용", key: "A-1" }));
+  assert.ok(!pt.addIncompat("p", "zz", "windows", {}));
+  assert.deepStrictEqual(pt.incompatOs("p", ["a"]), ["windows"]);
+  pt.enqueue("p", "a"); await tick();
+  assert.deepStrictEqual(pt.incompatOs("p"), ["windows"], "다시 분석해도 유지");
+  assert.strictEqual(pt.status("p")[0].incompatible.windows.reason, "make 전용");
+  assert.ok(pt.clearIncompat("p", "a", "windows")); assert.deepStrictEqual(pt.incompatOs("p"), []);
+});

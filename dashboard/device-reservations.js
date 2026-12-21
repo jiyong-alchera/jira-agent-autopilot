@@ -3,12 +3,12 @@
 const DEFAULT_TTL_MS = 3 * 60 * 60 * 1000;
 
 function createReservations({ now = () => Date.now(), ttlMs = DEFAULT_TTL_MS } = {}) {
-  const byKey = new Map();   // key → { deviceId, at }
+  const byKey = new Map();   // key → { deviceId(null = 메인 디바이스), at, excludeOs[], history[] }
   const sweep = () => { const t = now(); for (const [k, r] of byKey) if (t - r.at > ttlMs) byKey.delete(k); };
   return {
     // 다른 카드가 잡고 있는 수(자기 카드 예약은 빼고 센다)
     countOn(deviceId, exceptKey) { sweep(); let n = 0; for (const [k, r] of byKey) if (r.deviceId === deviceId && k !== exceptKey) n++; return n; },
-    reserve(key, deviceId) { byKey.set(key, { deviceId, at: now() }); },
+    reserve(key, deviceId, extra = {}) { const prev = byKey.get(key) || {}; byKey.set(key, { excludeOs: prev.excludeOs || [], history: prev.history || [], ...extra, deviceId, at: now() }); },
     release(key) { return byKey.delete(key); },
     get(key) { sweep(); return byKey.get(key) || null; },
     list() { sweep(); return [...byKey].map(([key, r]) => ({ key, ...r })); },

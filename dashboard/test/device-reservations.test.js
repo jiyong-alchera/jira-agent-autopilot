@@ -23,3 +23,19 @@ test("예약: 다른 카드가 잡은 기기는 차 있는 것으로 · 자기 �
   t = 2000;
   assert.strictEqual(r.list().length, 0);
 });
+
+test("pickDevice excludeOs: 맞지 않는 OS 는 빼되, 카드 조건이 그 OS 를 요구하면 무시", () => {
+  const devs = [dev("win", ["os=windows", "tool:node"]), dev("mac", ["os=mac", "tool:node"])];
+  assert.strictEqual(pickDevice(devs, { policy: "prefer", needs: ["tool:node"], excludeOs: ["mac"] }).device.id, "win");
+  const none = pickDevice([devs[0]], { policy: "prefer", excludeOs: ["windows"] });
+  assert.strictEqual(none.device, null); assert.match(none.reason, /제외 OS: windows/);
+  assert.strictEqual(pickDevice(devs, { requires: ["os=windows"], excludeOs: ["windows"] }).device.id, "win");
+});
+
+test("예약 이력 · 제외 OS 는 재예약에도 남고, 메인 디바이스(null) 예약은 기기 수에 안 셈", () => {
+  const r = createReservations();
+  r.reserve("A-1", "win", { projectId: "p", excludeOs: [], history: [] });
+  r.reserve("A-1", null, { projectId: "p", excludeOs: ["windows"], history: [{ from: "win" }] });
+  assert.deepStrictEqual(r.get("A-1").excludeOs, ["windows"]); assert.strictEqual(r.get("A-1").projectId, "p");
+  assert.strictEqual(r.countOn("win"), 0);
+});

@@ -62,13 +62,16 @@ function cardRequires({ labels, planText, projectRequires }) {
 
 // devices: 목록 API 모양(capabilities · busy · status · enabled · maxJobs). active(id) = 지금 도는 원격 작업 수.
 // needs: 카드 레포가 빌드에 쓰는 도구(tool:go 등) — 기기를 쓰기로 했을 때 갖춰야 하는 것. 기기를 쓸 이유(requires)는 아니다.
-function pickDevice(devices, { requires = [], needs = [], policy = "required", local = false, active = () => 0 } = {}) {
+// excludeOs: 이 카드(또는 레포)에 맞지 않는다고 확인된 OS — 카드 조건이 그 OS 를 요구하면 무시한다.
+function pickDevice(devices, { requires = [], needs = [], policy = "required", local = false, active = () => 0, excludeOs = [] } = {}) {
   const pol = POLICIES.includes(policy) ? policy : "required";
   if (local) return { device: null, reason: "worker-local 라벨 — 메인 디바이스에서만 실행" };
   if (pol === "off") return { device: null, reason: "프로젝트 정책 off — 실행 장비를 쓰지 않음" };
   if (!requires.length && pol === "required") return { device: null, reason: "카드 조건 없음 — 메인 디바이스에서 실행" };
   const must = [...new Set([...requires, ...needs])];
-  const capable = (devices || []).filter((d) => d.enabled && d.hostKeys && must.every((r) => (d.capabilities || []).includes(r)));
+  const skipOs = excludeOs.filter((o) => !requires.includes(`os=${o}`));
+  const osOf = (d) => ((d.capabilities || []).find((c) => c.startsWith("os=")) || "").slice(3);
+  const capable = (devices || []).filter((d) => d.enabled && d.hostKeys && must.every((r) => (d.capabilities || []).includes(r)) && !skipOs.includes(osOf(d)));
   const why = [];
   const usable = capable.filter((d) => {
     if (d.status !== "online") { why.push(`${d.name}: 연결 안 됨`); return false; }
@@ -78,13 +81,14 @@ function pickDevice(devices, { requires = [], needs = [], policy = "required", l
   });
   if (!usable.length) {
     const need = must.length ? must.join(", ") : "조건 없음";
-    return { device: null, unmet: requires.length > 0, reason: capable.length ? `맞는 기기가 모두 쓸 수 없음 — ${why.join(" · ")}` : `맞는 기기 없음 — ${need} 필요` };
+    const ex = skipOs.length ? ` (제외 OS: ${skipOs.join(", ")})` : "";
+    return { device: null, unmet: requires.length > 0, reason: capable.length ? `맞는 기기가 모두 쓸 수 없음 — ${why.join(" · ")}${ex}` : `맞는 기기 없음 — ${need} 필요${ex}` };
   }
   // 조건에 없는 특수 능력이 적은 기기(일반 기기) → 지금 덜 바쁜 기기 순.
   const extra = (d) => (d.capabilities || []).filter((c) => SPECIAL(c) && !must.includes(c)).length;
   usable.sort((a, b) => (extra(a) - extra(b)) || (active(a.id) - active(b.id)) || ((a.live && a.live.cpu) || 0) - ((b.live && b.live.cpu) || 0));
   const d = usable[0];
-  return { device: { id: d.id, name: d.name, host: d.host, os: d.specs && d.specs.os, capabilities: d.capabilities || [] }, reason: requires.length ? `조건 ${requires.join(", ")} 충족` : "정책 prefer — 맞는 기기 사용" };
+  return { device: { id: d.id, name: d.name, host: d.host, os: d.specs && d.specs.os, capabilities: d.capabilities || [] }, reason: (requires.length ? `조건 ${requires.join(", ")} 충족` : "정책 prefer — 맞는 기기 사용") + (skipOs.length ? ` · 제외 OS ${skipOs.join(", ")}` : "") };
 }
 
 module.exports = { parseRequires, requiresFromLabels, cardRequires, pickDevice, normToken, POLICIES };

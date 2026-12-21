@@ -40,7 +40,7 @@ function createProjectToolchains({ getProject, saveProject, listProjects, normal
         const latest = getProject(projectId);
         if (!latest) continue;
         const prev = stored(latest)[repoName] || {};
-        saveProject({ id: projectId, toolchains: { ...stored(latest), [repoName]: { ...result, extra: prev.extra || "" } } });
+        saveProject({ id: projectId, toolchains: { ...stored(latest), [repoName]: { ...result, extra: prev.extra || "", ...(prev.incompatible ? { incompatible: prev.incompatible } : {}) } } });
         log(`[toolchain] ${projectId}/${repoName} ${result.method}${result.error ? " · " + result.error : ""}`);
       }
     } finally { busy = false; }
@@ -67,6 +67,32 @@ function createProjectToolchains({ getProject, saveProject, listProjects, normal
     saveProject({ id: projectId, toolchains: { ...tcs, [repoName]: { ...(tcs[repoName] || {}), extra: String(extra || "").slice(0, 300) } } });
   }
 
+  // 레포가 맞지 않는 OS(원격 실행에서 확인됨) — 조건 없는 카드 배정에서 그 OS 기기를 뺀다.
+  function addIncompat(projectId, repoName, osName, info) {
+    const cfg = getProject(projectId);
+    if (!cfg || !normalizeRepos(cfg).some((r) => r.name === repoName)) return false;
+    const tcs = stored(cfg);
+    const t = tcs[repoName] || {};
+    saveProject({ id: projectId, toolchains: { ...tcs, [repoName]: { ...t, incompatible: { ...(t.incompatible || {}), [osName]: { ...info, at: new Date().toISOString() } } } } });
+    return true;
+  }
+  function clearIncompat(projectId, repoName, osName) {
+    const cfg = getProject(projectId);
+    const tcs = stored(cfg);
+    const t = tcs[repoName];
+    if (!t || !t.incompatible || !t.incompatible[osName]) return false;
+    const inc = { ...t.incompatible }; delete inc[osName];
+    saveProject({ id: projectId, toolchains: { ...tcs, [repoName]: { ...t, incompatible: inc } } });
+    return true;
+  }
+  function incompatOs(projectId, repoNames) {
+    const cfg = getProject(projectId);
+    if (!cfg) return [];
+    const tcs = stored(cfg);
+    const names = repoNames && repoNames.length ? repoNames : normalizeRepos(cfg).map((r) => r.name);
+    return [...new Set(names.flatMap((n) => Object.keys((tcs[n] && tcs[n].incompatible) || {})))];
+  }
+
   // 레포별 최종 도구(분석 결과 + 수동 추가/빼기)
   function repoToolchain(cfg, repoName) {
     const t = stored(cfg)[repoName];
@@ -82,7 +108,7 @@ function createProjectToolchains({ getProject, saveProject, listProjects, normal
       const k = key(projectId, r.name);
       return { repo: r.name, url: r.url, state: running.has(k) ? "analyzing" : queue.some((q) => key(q.projectId, q.repoName) === k) ? "queued" : t ? "done" : "none",
         analyzedAt: t && t.analyzedAt, method: t && t.method, notes: t && t.notes, error: t && t.error, extra: (t && t.extra) || "",
-        toolchain: repoToolchain(cfg, r.name), raw: (t && t.toolchain) || {} };
+        toolchain: repoToolchain(cfg, r.name), raw: (t && t.toolchain) || {}, incompatible: (t && t.incompatible) || {} };
     });
   }
 
@@ -101,7 +127,7 @@ function createProjectToolchains({ getProject, saveProject, listProjects, normal
   }
 
   const projects = () => listProjects().filter((p) => p.enabled !== false);
-  return { enqueue, onProjectSaved, setExtra, status, merged, notes, projects, pending: () => queue.length + running.size };
+  return { enqueue, onProjectSaved, setExtra, status, merged, notes, addIncompat, clearIncompat, incompatOs, projects, pending: () => queue.length + running.size };
 }
 
 module.exports = { createProjectToolchains };

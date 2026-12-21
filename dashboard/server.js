@@ -2585,25 +2585,67 @@ const deviceJobs = deviceJobsMod.createDeviceJobs({ devices, stateDir: path.join
 devices.setJobInfo((id) => deviceJobs.find(id));
 deviceJobsMod.mountDeviceJobs(app, { jobs: deviceJobs });
 // build 계열 실행 직전에 run-jira-agent.sh 가 부른다 — 카드 라벨 · plan 의 REQUIRES: · 프로젝트 기본값으로 기기를 고른다.
+// 카드 조건 · 레포 도구 · 레포 OS 호환 기록 · 예약을 모아 기기를 고른다. excludeOs 는 이 카드에서 이미 맞지 않다고 확인된 OS.
+async function pickForCard({ cfg, cred, key, excludeOs = [] }) {
+  let labels = [];
+  try { labels = ((await jiraReq("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=labels`, null, cfg, cred)).fields || {}).labels || []; } catch {}
+  let planText = "";
+  try { planText = fs.readFileSync(path.join(stateDirOf(cfg), `${key}.plan.out`), "utf8"); } catch {}
+  const need = deviceMatch.cardRequires({ labels, planText, projectRequires: cfg.deviceRequires });
+  const cardRepos = labels.filter((l) => l.startsWith(lib.REPO_LABEL_PREFIX || "repo_")).map((l) => l.slice((lib.REPO_LABEL_PREFIX || "repo_").length));
+  const needs = require("./toolchain").needsOf(projectToolchains.merged(cfg.id, cardRepos));
+  const repoIncompat = projectToolchains.incompatOs(cfg.id, cardRepos);
+  const ex = [...new Set([...excludeOs, ...repoIncompat])];
+  // 원격 실행 중인 작업 + 다른 카드의 예약을 함께 세어 동시 실행 여유를 본다.
+  const pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, needs, local: need.local, policy: cfg.devicePolicy || "required", excludeOs: ex,
+    active: (id) => deviceJobs.active(id).filter((j) => j.key !== key).length + deviceReservations.countOn(id, key) });
+  return { need, needs, cardRepos, repoIncompat, excludeOs: ex, pick };
+}
 app.post("/api/devices/pick", async (req, res) => {
   const key = String((req.body || {}).key || "");
   if (!/^[A-Z][A-Z0-9]+-[0-9]+$/.test(key)) return res.status(400).json({ ok: false, message: "이슈 키 형식 오류" });
   try {
     const { cfg, cred } = resolveProject(req);
-    let labels = [];
-    try { labels = ((await jiraReq("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=labels`, null, cfg, cred)).fields || {}).labels || []; } catch {}
-    let planText = "";
-    try { planText = fs.readFileSync(path.join(stateDirOf(cfg), `${key}.plan.out`), "utf8"); } catch {}
-    const need = deviceMatch.cardRequires({ labels, planText, projectRequires: cfg.deviceRequires });
-    const cardRepos = labels.filter((l) => l.startsWith(lib.REPO_LABEL_PREFIX || "repo_")).map((l) => l.slice((lib.REPO_LABEL_PREFIX || "repo_").length));
-    const needs = require("./toolchain").needsOf(projectToolchains.merged(cfg.id, cardRepos));
-    // 원격 실행 중인 작업 + 다른 카드의 예약을 함께 세어 동시 실행 여유를 본다.
-    const pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, needs, local: need.local, policy: cfg.devicePolicy || "required",
-      active: (id) => Math.max(deviceJobs.active(id).filter((j) => j.key !== key).length, 0) + deviceReservations.countOn(id, key) });
-    if (pick.device) deviceReservations.reserve(key, pick.device.id); else deviceReservations.release(key);
-    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...need, needs, cardRepos, ...pick, reserved: !!pick.device });
+    const r = await pickForCard({ cfg, cred, key });
+    if (r.pick.device) deviceReservations.reserve(key, r.pick.device.id, { projectId: cfg.id, excludeOs: [], history: [] }); else deviceReservations.release(key);
+    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...r.need, needs: r.needs, cardRepos: r.cardRepos, repoIncompat: r.repoIncompat, ...r.pick, reserved: !!r.pick.device });
   } catch (e) { fail(res, e); }
 });
+// 배정된 기기가 이 카드(레포)와 플랫폼이 맞지 않을 때 — 그 OS 를 빼고 다시 고른다. 카드 조건이 그 OS 를 요구하면 바꾸지 않는다.
+// repo(작업 폴더의 레포 이름)를 주면 「이 레포는 그 OS 에서 안 맞음」을 기록해 이후 조건 없는 카드 배정에서도 뺀다.
+app.post("/api/devices/reassign", async (req, res) => {
+  const b = req.body || {};
+  const key = String(b.key || "");
+  const reason = String(b.reason || "").trim().slice(0, 300);
+  if (!/^[A-Z][A-Z0-9]+-[0-9]+$/.test(key)) return res.status(400).json({ ok: false, message: "이슈 키 형식 오류" });
+  if (!reason) return res.status(400).json({ ok: false, message: "사유(reason)가 필요합니다" });
+  try {
+    const cur = deviceReservations.get(key);
+    // remote-run 의 project 는 레포 이름이라, 프로젝트는 예약(배정 때 기록) → projectId 순으로 찾는다.
+    const pid = (cur && cur.projectId) || b.projectId;
+    const cfg = pid ? getProject(pid) : null;
+    if (!cfg) return res.status(404).json({ ok: false, message: "이 카드의 프로젝트를 알 수 없습니다(AW_PROJECT_ID)" });
+    const cred = getProjectCreds(cfg.id);
+    const curDev = cur && cur.deviceId ? devices.get(cur.deviceId) : (b.device ? devices.list().find((d) => d.id === b.device || d.name === b.device) : null);
+    if (!curDev) return res.status(409).json({ ok: false, message: "이 카드에 배정된 실행 장비가 없습니다(메인 디바이스에서 검증하세요)" });
+    const curOs = (curDev.specs && curDev.specs.os) || curDev.platform || "";
+    const first = await pickForCard({ cfg, cred, key });
+    if (first.need.requires.includes(`os=${curOs}`)) return res.status(409).json({ ok: false, keep: true, message: `카드 조건이 os=${curOs} 를 요구합니다 — 기기를 바꾸지 않습니다. 이 기기에서 고쳐서 다시 검증하세요` });
+    const repo = String(b.repo || "");
+    const recorded = repo && curOs ? projectToolchains.addIncompat(cfg.id, repo, curOs, { reason, key, device: curDev.name }) : false;
+    const excludeOs = [...new Set([...((cur && cur.excludeOs) || []), curOs].filter(Boolean))];
+    const r = await pickForCard({ cfg, cred, key, excludeOs });
+    const history = [...((cur && cur.history) || []), { from: curDev.name, os: curOs, reason, at: new Date().toISOString() }];
+    deviceReservations.reserve(key, r.pick.device ? r.pick.device.id : null, { projectId: cfg.id, excludeOs, history });
+    console.log(`[devices] ${key} 실행 장비 변경: ${curDev.name} → ${r.pick.device ? r.pick.device.name : "메인 디바이스"} — ${reason}`);
+    res.json({ ok: true, key, from: { id: curDev.id, name: curDev.name, os: curOs }, device: r.pick.device, reason: r.pick.reason, excludeOs, recorded, history });
+  } catch (e) { fail(res, e); }
+});
+app.get("/api/devices/assigned/:key", (req, res) => {
+  const r = deviceReservations.get(req.params.key);
+  res.json({ ok: true, key: req.params.key, assigned: !!r, device: r && r.deviceId ? devices.get(r.deviceId) : null, local: !!(r && !r.deviceId), excludeOs: (r && r.excludeOs) || [], history: (r && r.history) || [] });
+});
+app.delete("/api/projects/:id/toolchains/:repo/incompatible/:os", (req, res) => res.json({ ok: true, cleared: projectToolchains.clearIncompat(req.params.id, req.params.repo, req.params.os) }));
 app.post("/api/devices/release", (req, res) => res.json({ ok: true, released: deviceReservations.release(String((req.body || {}).key || "")) }));
 app.get("/api/devices/reservations", (req, res) => res.json({ ok: true, reservations: deviceReservations.list() }));
 devicesMod.mountDevices(app, { devices, publicDir: path.join(ROOT, "public") });

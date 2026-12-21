@@ -124,6 +124,15 @@ function RepoToolchains({ pid, flash }) {
             {r.method && <span className={`px-1.5 py-0.5 rounded ${r.method === "llm" ? "bg-indigo-500/20 text-indigo-200" : "bg-slate-600/40 text-slate-300"}`}>{r.method === "llm" ? "LLM" : "규칙"}</span>}
             <button onClick={() => analyze(r.repo)} className="ml-auto text-[11px] text-slate-400 hover:text-indigo-300">다시 분석</button>
           </div>
+          {Object.keys(r.incompatible || {}).length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-1 pl-40">
+              <span className="text-slate-400">비호환 OS</span>
+              {Object.entries(r.incompatible).map(([os, v]) => (
+                <span key={os} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-200" title={`${v.reason || ""}\n${v.key || ""} · ${v.device || ""} · ${v.at || ""}`}>
+                  {os}
+                  <button onClick={async () => { await api.del(`/api/projects/${pid}/toolchains/${encodeURIComponent(r.repo)}/incompatible/${os}`); flash(`${r.repo} ${os} 비호환 기록을 지웠습니다`); load(); }} className="text-rose-300 hover:text-white">✕</button>
+                </span>))}
+            </div>)}
           {r.notes && <div className="text-slate-400 mt-0.5 pl-40">{r.notes}</div>}
           {r.error && <div className="text-rose-300/90 mt-0.5 pl-40">{r.error}</div>}
           <div className="flex items-center gap-1.5 mt-1 pl-40">

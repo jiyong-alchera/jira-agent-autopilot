@@ -564,7 +564,7 @@ if [[ "${PHASE}" != "plan" && -n "${DASHBOARD_URL:-}" ]] && command -v curl >/de
   _pick_lines="$(printf '%s' "${_pick}" | node "${SELF_DIR}/dashboard/device-pick-lines.js" 2>/dev/null || true)"
   { IFS= read -r _dev_id; IFS= read -r _dev_name; IFS= read -r _dev_os; IFS= read -r _dev_caps; IFS= read -r _dev_unmet; IFS= read -r _dev_req; IFS= read -r _dev_reason; } <<< "${_pick_lines}"
   if [[ -n "${_dev_id:-}" ]]; then
-    export AW_DEVICE="${_dev_id}" AW_KEY="${ISSUE_KEY}" AW_PHASE AW_DASHBOARD_URL="${DASHBOARD_URL}"
+    export AW_DEVICE="${_dev_id}" AW_KEY="${ISSUE_KEY}" AW_PHASE AW_DASHBOARD_URL="${DASHBOARD_URL}" AW_PROJECT_ID="${PROJECT_ID:-}"
     export PATH="${SELF_DIR}/bin:${PATH}"
     echo ">> [${ISSUE_KEY}] 실행 장비: ${_dev_name} (${_dev_os}) — ${_dev_reason}"
     # 기기 OS 에 맞는 명령 문법 — Windows 는 PowerShell 5.1(&& 없음, 마지막 명령의 종료 코드만 돌아옴)
@@ -584,6 +584,7 @@ if [[ "${PHASE}" != "plan" && -n "${DASHBOARD_URL:-}" ]] && command -v curl >/de
   - 각 repo 폴더에서 remote-run -- '<명령>' 형태로 실행하세요. remote-run 은 그 폴더를 기기 ~/autopilot-worker/<repo>/${ISSUE_KEY}/ 로 동기화(.git · node_modules · 빌드 결과 제외)한 뒤 기기에서 명령을 돌리고, 출력과 기기 쪽 종료 코드를 그대로 돌려줍니다. 기기 · 카드 키는 이미 환경 변수로 지정되어 있습니다.
   - 의존성 설치도 같은 명령 안에서 기기에서 하세요(예: remote-run -- '<설치>; <테스트>' — 아래 OS 문법을 따르세요). 코드를 고친 뒤 다시 검증할 때도 remote-run 을 다시 부르면 바뀐 파일만 동기화됩니다.${_dev_shell}
   - remote-run 도 포그라운드로, Bash timeout 을 넉넉히(최대 600000ms) 주고 끝날 때까지 기다리세요. 기기 쪽 제한 시간은 기본 30분(--timeout <초> 로 조정)입니다.
+  - 실패가 코드 문제가 아니라 이 기기 플랫폼과 레포가 맞지 않아서라면(예: Windows 인데 레포 빌드가 bash · make · Linux 경로 전용, 그 OS 용 도구 체인 자체가 없음) 같은 OS 에서 계속 우회하지 말고 remote-run --reassign \"<사유 한 줄>\" 을 부르세요. 그 OS 를 빼고 다른 OS 기기로 바꿔 예약하고(이후 remote-run 은 자동으로 새 기기에서 돎), 레포에 「그 OS 비호환」을 기록해 다음 카드부터 그 OS 로 보내지 않습니다. 종료 코드 0 = 새 기기로 바뀜(그 OS 문법으로 다시 검증), 3 = 맞는 다른 기기 없음(메인 디바이스에서 직접 검증), 4 = 카드 조건이 이 OS 를 요구해 바꾸지 않음(이 기기에서 고쳐서 검증 — 그 OS 전용 버그 카드). PR 본문 검증 절에 기기 변경 이력과 사유를 적으세요.
   - 기기에 연결할 수 없거나 동기화가 실패하면(종료 코드 2 · 98) 메인 디바이스에서 같은 검증을 돌리고, 그 사실을 PR 본문 검증 절에 적으세요.
   - git(커밋 · push · rebase) · gh · Jira 작업은 메인 디바이스(로컬)에서 합니다. 기기에서 git 명령을 돌리지 마세요.
   - PR 본문 검증 절에 '실행 장비: ${_dev_name} (${_dev_os})' 와 돌린 명령 · 결과를 남기세요."
