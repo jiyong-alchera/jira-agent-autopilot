@@ -102,6 +102,27 @@ engine_run_text() {
   if [[ "${ENGINE:-claude}" == "claude" ]]; then "${_ENGINE_CMD[@]}" <<< "${prompt}"; else "${_ENGINE_CMD[@]}" "${prompt}"; fi
 }
 
+# 에이전트를 실행 장비에서 — engine_exec 와 같은 로그 · 출력, claude 만 기기에서 돈다(bin/remote-agent).
+# 기기 연결 · 동기화 · 토큰 문제로 시작도 못 하면 ENGINE_STATUS=98 — 호출한 쪽이 메인 디바이스에서 다시 돌린다.
+# 인자: 프롬프트 · 로그 · 출력 · 기기 id · 카드 키 · 작업 베이스 · repo 폴더(줄바꿈 구분)
+engine_exec_remote() {
+  local prompt="$1" logf="$2" outf="$3" dev="$4" key="$5" base="$6" dirs="$7"
+  local renderer="${SELF_DIR}/render-claude-stream.js"
+  ENGINE_STATUS=1
+  local args=(-p)
+  [[ -n "${MODEL:-}" ]] && args+=(--model "${MODEL}")
+  args+=(--output-format stream-json --verbose)
+  CLAUDE_CODE_ARTIFACT="${CLAUDE_ARTIFACT:-0}" node "${SELF_DIR}/bin/remote-agent" --device "${dev}" --key "${key}" --base "${base}" --dirs "${dirs}" -- "${args[@]}" \
+      <<< "${prompt}" 2>>"${logf}" \
+    | node "${renderer}" "${logf}" \
+    | tee "${outf}"
+  local ps=("${PIPESTATUS[@]}")
+  local cs="${ps[0]:-1}" rs="${ps[1]:-0}"
+  if [[ "${cs}" -eq 98 ]]; then ENGINE_STATUS=98; return 98; fi
+  [[ "${cs}" -eq 0 && "${rs}" -eq 0 ]]; ENGINE_STATUS=$?
+  return "${ENGINE_STATUS}"
+}
+
 # 실행 과정을 log 에, 최종 텍스트를 out 에 기록. 종료코드는 전역 ENGINE_STATUS.
 engine_exec() {
   local prompt="$1" logf="$2" outf="$3"

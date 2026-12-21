@@ -2530,6 +2530,8 @@ const devicesMod = require("./devices");
 const devices = devicesMod.createDevices({ stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices") });
 const deviceJobsMod = require("./device-jobs");
 const deviceMatch = require("./device-match");
+const deviceAgent = require("./device-agent");
+const DEVICES_STATE = path.join(SCRIPTS_DIR, "repos", ".state", "devices");
 const deviceReservations = require("./device-reservations").createReservations({ file: path.join(SCRIPTS_DIR, "repos", ".state", "devices", "reservations.json") });
 // 레포별 도구 분석(LLM) — 레포를 등록하면 저절로, 화면 [다시 분석] 으로도
 const projectToolchains = require("./project-toolchains").createProjectToolchains({
@@ -2583,6 +2585,58 @@ const deviceSetup = deviceSetupMod.createDeviceSetup({ devices, toolchains: proj
   agent: process.env.DEVICE_SETUP_LLM === "0" ? null : deviceSetupAgent, isIdle: (id) => deviceJobs.active(id).length === 0 });
 devices.setAfterTrust((id) => deviceSetup.startAll(id));
 deviceSetupMod.mountDeviceSetup(app, { setup: deviceSetup });
+// 에이전트를 기기에서 — 기기용 Claude 토큰(메인 디바이스에만 저장) · 기기 준비(claude · gh · 설정)
+{
+  const { isLoopback } = require("./device-jobs");
+  const localOnly = (req, res) => {
+    if (isLoopback(req.socket.remoteAddress) && !req.headers["x-forwarded-for"]) return true;
+    res.status(403).json({ ok: false, message: "메인 디바이스에서만 할 수 있습니다" }); return false;
+  };
+  app.get("/api/devices/agent-token", (req, res) => res.json({ ok: true, set: !!deviceAgent.readSecrets(DEVICES_STATE).claudeToken }));
+  app.put("/api/devices/agent-token", (req, res) => {
+    if (!localOnly(req, res)) return;
+    const token = String((req.body || {}).token || "").trim();
+    if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(token)) return res.status(400).json({ ok: false, message: "claude setup-token 이 출력한 토큰(sk-ant-…)이 아닙니다" });
+    deviceAgent.writeSecrets(DEVICES_STATE, { claudeToken: token });
+    res.json({ ok: true, set: true });
+  });
+  app.delete("/api/devices/agent-token", (req, res) => { if (!localOnly(req, res)) return; deviceAgent.writeSecrets(DEVICES_STATE, { claudeToken: "" }); res.json({ ok: true, set: false }); });
+  app.get("/api/devices/:id/agent", (req, res) => {
+    const d = devices.list().find((x) => x.id === req.params.id);
+    if (!d) return res.status(404).json({ ok: false, message: "기기를 찾을 수 없습니다" });
+    res.json({ ok: true, agentMode: !!d.agentMode, ...deviceAgent.agentReadiness(d, { tokenSet: !!deviceAgent.readSecrets(DEVICES_STATE).claudeToken }) });
+  });
+  // claude · gh 설치, 메인 디바이스 Claude 설정(권한 · 자동 모드)과 전역 CLAUDE.md 복사, 토큰이 있으면 짧은 실행 확인
+  app.post("/api/devices/:id/agent/prepare", async (req, res) => {
+    if (!localOnly(req, res)) return;
+    const d = devices.list().find((x) => x.id === req.params.id);
+    if (!d) return res.status(404).json({ ok: false, message: "기기를 찾을 수 없습니다" });
+    if (!deviceAgent.AGENT_OS.includes(((d.specs && d.specs.os) || "").toLowerCase())) return res.status(409).json({ ok: false, message: "에이전트 실행은 macOS · Linux 기기만 지원합니다" });
+    const home = require("os").homedir();
+    let settings = {}; try { settings = JSON.parse(fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf8")); } catch {}
+    let globalMd = ""; try { globalMd = fs.readFileSync(path.join(home, ".claude", "CLAUDE.md"), "utf8"); } catch {}
+    const eof = `AW_EOF_${Date.now()}`;
+    const token = deviceAgent.readSecrets(DEVICES_STATE).claudeToken || "";
+    const cmd = [
+      'step() { echo "@@step $1"; }',
+      'step claude; command -v claude >/dev/null 2>&1 || npm install -g @anthropic-ai/claude-code >/dev/null 2>&1 || brew install --cask claude-code >/dev/null 2>&1; claude --version 2>&1 | head -1',
+      'step gh; command -v gh >/dev/null 2>&1 || brew install gh >/dev/null 2>&1; gh --version 2>&1 | head -1',
+      'step settings; mkdir -p "$HOME/.claude"',
+      `cat > "$HOME/.claude/settings.json" <<'${eof}'`, JSON.stringify(deviceAgent.deviceSettings(settings), null, 2), eof,
+      ...(globalMd ? [`cat > "$HOME/.claude/CLAUDE.md" <<'${eof}'`, globalMd.replace(/\n?$/, "\n") + eof] : []),
+      'echo "settings ok"',
+      ...(token ? ["step smoke", `CLAUDE_CODE_OAUTH_TOKEN='${token.replace(/'/g, "")}' claude -p '한 단어로만 답하세요: OK' 2>&1 | tail -3`] : []),
+    ].join("\n");
+    let out = "";
+    try {
+      const code = await deviceSetup.exec(d.id, { cmd, timeoutSec: 900 }, { write: (x) => { out += x; } });
+      try { await devices.probe(d.id); } catch {}
+      const fresh = devices.list().find((x) => x.id === d.id) || d;
+      res.json({ ok: code === 0, code, log: out.replace(token || "\u0000", "***").slice(-6000), smoke: token ? /\bOK\b/.test(out.split("@@step smoke")[1] || "") : null,
+        ...deviceAgent.agentReadiness(fresh, { tokenSet: !!token }) });
+    } catch (e) { res.status(500).json({ ok: false, message: e.message, log: out.slice(-4000) }); }
+  });
+}
 const deviceJobs = deviceJobsMod.createDeviceJobs({ devices, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), srcRoot: path.join(SCRIPTS_DIR, "repos") });
 devices.setJobInfo((id) => deviceJobs.find(id));
 deviceJobsMod.mountDeviceJobs(app, { jobs: deviceJobs });
@@ -2610,7 +2664,11 @@ app.post("/api/devices/pick", async (req, res) => {
     const { cfg, cred } = resolveProject(req);
     const r = await pickForCard({ cfg, cred, key });
     if (r.pick.device) deviceReservations.reserve(key, r.pick.device.id, { projectId: cfg.id, excludeOs: [], history: [] }); else deviceReservations.release(key);
-    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...r.need, needs: r.needs, cardRepos: r.cardRepos, repoIncompat: r.repoIncompat, ...r.pick, reserved: !!r.pick.device });
+    // 기기가 에이전트 실행을 받을 수 있으면(에이전트 모드 · claude · gh · 토큰) 코드 개발까지 그 기기에서
+    const full = r.pick.device ? devices.list().find((x) => x.id === r.pick.device.id) : null;
+    const agent = full ? deviceAgent.agentReadiness(full, { tokenSet: !!deviceAgent.readSecrets(DEVICES_STATE).claudeToken }) : null;
+    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...r.need, needs: r.needs, cardRepos: r.cardRepos, repoIncompat: r.repoIncompat, ...r.pick, reserved: !!r.pick.device,
+      agent: !!(agent && agent.ready), agentMissing: agent ? agent.missing : [] });
   } catch (e) { fail(res, e); }
 });
 // 배정된 기기가 이 카드(레포)와 플랫폼이 맞지 않을 때 — 그 OS 를 빼고 다시 고른다. 카드 조건이 그 OS 를 요구하면 바꾸지 않는다.

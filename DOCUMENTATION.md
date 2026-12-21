@@ -740,6 +740,9 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | POST | `/api/devices/:id/setup` | body `{project?}` — 그 프로젝트(없으면 모든 활성 프로젝트) 설치를 차례로 시작 |
 | GET | `/api/devices/:id/setup/:project/log` | 설치 로그(text) — LLM 전사 · device-shell 명령과 출력 포함 |
 | POST | `/api/devices/:id/exec` | body `{cmd, timeoutSec?}` — 기기 플랫폼 셸에서 명령 실행, 평문 스트림 `@@exit <코드>` 로 끝. **루프백 전용**(`bin/device-shell` 이 부름) |
+| GET · PUT · DELETE | `/api/devices/agent-token` | 기기용 Claude 토큰 등록 여부 · 저장(body `{token}`, `sk-ant-…`) · 삭제. 저장 · 삭제는 메인 디바이스(루프백)에서만, 값은 돌려주지 않음 |
+| GET | `/api/devices/:id/agent` | 기기 에이전트 실행 준비 상태 `{agentMode, ready, missing[]}` |
+| POST | `/api/devices/:id/agent/prepare` | 기기에 claude · gh 설치, Claude 권한 설정 · 전역 CLAUDE.md 복사, 토큰이 있으면 실행 확인(루프백에서만) |
 | POST | `/api/devices/reassign` | body `{key, reason, repo?, projectId?, device?}` — 배정 기기 OS 를 빼고 다시 골라 예약 이동, `repo` 에 그 OS 비호환 기록. 카드 조건이 그 OS 를 요구하면 409(`keep`) |
 | GET | `/api/devices/assigned/:key` | 그 카드의 지금 배정(기기 · 메인 디바이스 여부 · 제외 OS · 변경 이력). `remote-run` 이 먼저 확인 |
 | DELETE | `/api/projects/:id/toolchains/:repo/incompatible/:os` | 레포 OS 비호환 기록 삭제 |
@@ -1142,6 +1145,11 @@ claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사�
   - **정책(프로젝트 설정 「실행 장비 사용」):** 카드 조건이 있을 때만(기본) · 맞는 기기가 있으면 늘 · 쓰지 않음.
   - **고르는 순서:** 조건을 모두 갖춘 켜진 기기 중 연결됨 · 바쁘지 않음 · 동시 실행 여유가 있는 것 → 조건에 없는 특수 능력(GPU · Windows · 사람이 붙인 라벨)이 적은 일반 기기 → 지금 원격 작업이 적은 기기.
   - **기기가 정해지면:** 에이전트 환경에 `AW_DEVICE` · `AW_KEY` · `AW_PHASE` 와 `bin/` 이 PATH 로 들어가고, 지시문에 「빌드 · 테스트는 `remote-run -- '<명령>'` 으로 그 기기에서, git · gh · Jira 는 이 맥에서, 기기 연결 실패면 이 맥에서 같은 검증 후 PR 본문에 기재, PR 검증 절에 `실행 장비: <이름>` 과 명령 · 결과」가 붙습니다. 실행 로그에 `>> [KEY] 실행 장비: <이름> — <사유>` 가 남습니다.
+  - **에이전트를 기기에서(macOS · Linux):** 기기의 「에이전트 실행」을 켜 두고 준비가 끝나면, 그 기기에 배정된 카드는 build 계열(build · 리뷰 반영 · CI 수정 · 충돌 해소) claude 까지 기기에서 돕니다 — 코드 수정 · 빌드 · 테스트 · 커밋 · push · PR. 상태 관리 · 대시보드 · Jira 탐지 · 작업 폴더 준비는 메인 디바이스에 남습니다.
+    - **흐름:** `run-jira-agent.sh` 가 배정 응답의 `agent:true` 를 보고 `engine_exec_remote`(`lib-engine.sh`) → `bin/remote-agent` 를 부릅니다. remote-agent 는 카드 repo 폴더(`.git` 포함, `node_modules` · 빌드 결과 제외)와 카드 상태 파일(`repos/.state/<KEY>.*` — 요약 · 첨부)을 기기 `~/autopilot-worker/agent/<KEY>/repos/` 로 rsync 하고, 프롬프트 속 메인 작업 경로를 기기 경로로 바꿔 `claude -p … --output-format stream-json` 을 기기에서 돌립니다. 출력은 SSH 로 그대로 흘러와 메인의 렌더러 · 에이전트 로그에 쌓이고, 끝나면 폴더 · 상태 파일을 메인으로 되가져와 리뷰 · CI 루프가 그대로 이어집니다. 기기 프로세스에는 `aw-job:agent/<KEY>/…` 태그가 붙어 부하 패널에 카드별로 묶이고, 러너가 멈추면 기기 쪽 claude 도 멈춥니다.
+    - **자격 증명:** 메인 디바이스에만 둡니다. Claude 는 메인 로그인(OAuth 갱신 토큰)과 충돌하지 않도록 `claude setup-token` 으로 만든 무인 실행용 토큰을 실행 장비 화면 「에이전트를 기기에서」에 넣어 `repos/.state/devices/agent-secrets.json`(0600)에 저장합니다. GitHub(`GH_TOKEN`, https push 는 git 자격 증명 도우미 환경 변수로) · Jira(`ATLASSIAN_*` · `JIRA_*`)와 함께 실행할 때 표준입력 스크립트의 환경 변수로만 넘겨, 기기 디스크 · 프로세스 인자에 남지 않습니다.
+    - **준비:** 기기 카드 「에이전트 실행 → 준비」가 claude(`npm i -g @anthropic-ai/claude-code`) · gh 를 설치하고, 메인 디바이스 `~/.claude/settings.json` 의 권한 · 자동 모드 설정과 전역 `~/.claude/CLAUDE.md` 를 기기에 복사합니다(훅 · 플러그인 · 상태 줄은 로컬 경로라 뺌). 토큰이 있으면 짧은 claude 실행으로 확인합니다. 준비 조건: 에이전트 실행 켜짐 · macOS/Linux · `tool:claude` · `tool:gh` · `tool:git` · 토큰 등록.
+    - **대체:** 기기 연결 · 동기화 · 토큰 문제로 시작하지 못하면(`remote-agent` 종료 코드 98) 같은 카드를 메인 디바이스에서 돌리고 빌드 · 테스트만 `remote-run` 으로 기기에 보냅니다. Atlassian MCP 가 기기에 없으면 에이전트는 Jira REST(환경 변수 토큰)로 같은 일을 합니다.
   - **배정 예약:** 배정이 기기를 고르면 그 카드 키로 기기를 예약합니다(`repos/.state/devices/reservations.json` 에 저장해 서버를 재시작해도 이어짐, TTL 3시간). 다음 카드를 배정할 때는 그 기기의 원격 실행 수 + 다른 카드 예약 수로 동시 실행 여유(`maxJobs`)를 봐서, 동시에 시작한 카드들이 같은 기기를 받지 않습니다. `run-jira-agent.sh` 가 끝날 때(EXIT trap) `POST /api/devices/release` 로 풉니다. 기기가 모두 차 있으면 그 카드는 메인 디바이스에서 빌드 · 테스트합니다.
   - **플랫폼이 맞지 않을 때 재배정:** 빌드 · 테스트 실패가 코드가 아니라 기기 플랫폼과 레포가 맞지 않아서라고 에이전트가 판단하면(예: Windows 인데 레포가 bash · make · Linux 경로 전용) `remote-run --reassign "<사유>"` 를 부릅니다. 대시보드(`POST /api/devices/reassign`)가 그 OS 를 이 카드 후보에서 빼고 다시 골라 예약을 옮기고, 작업 폴더 레포에 「그 OS 비호환」(`toolchains.<레포>.incompatible.<os>` — 사유 · 카드 · 기기 · 시각)을 기록합니다. 이후 `remote-run` 은 서버가 기억하는 그 카드의 배정 기기(`GET /api/devices/assigned/:key`)로 돌고, 조건 없는 카드 배정은 그 레포의 비호환 OS 기기를 처음부터 뺍니다. 종료 코드: 0 새 기기로 바뀜 · 3 맞는 다른 기기 없음(메인 디바이스에서 직접 검증) · 4 카드 조건(`worker-os:` 라벨 · `REQUIRES: os=`)이 그 OS 를 요구해 바꾸지 않음(그 OS 전용 버그 카드). 실행 로그 · PR 본문에 변경 이력을 남깁니다. 비호환 기록은 설정 화면 「레포별 도구」에서 보고 ✕ 로 지웁니다(다시 분석해도 유지).
   - **기기 OS 별 지시:** 지시문의 명령 문법 안내는 배정된 기기 OS 를 따릅니다. Windows 는 「PowerShell 5.1 — `&&` 없음, 단계마다 `if ($LASTEXITCODE) { exit $LASTEXITCODE }` 로 끊기, `.sh` · make 대신 그 레포의 Windows 방식, tar 동기화라 지운 파일은 기기에 남음」, macOS · Linux 는 「bash -lc, `&&` 사용 가능, 도구 경로는 기기 `env.sh` 가 잡음」이 붙습니다. LLM 기기 셋업 프롬프트도 플랫폼에 맞는 셸(PowerShell / sh)과 설치 도구(scoop · winget / brew / apt · 사용자 폴더)를 안내합니다.
@@ -1191,6 +1199,7 @@ loop-work/                     # (= 저장소 루트)
 ├─ LOOP-GUIDE.md               # 루프 사용 가이드
 ├─ run-jira-agent.sh          # 카드 1개 처리 (plan/build)
 ├─ bin/remote-run              # 작업 폴더를 실행 장비로 동기화하고 그 기기에서 명령 실행(대시보드 API 사용)
+├─ bin/remote-agent            # 카드 에이전트(claude -p)를 실행 장비에서 — 폴더 동기화 · 경로 변환 · 자격 증명 환경 변수 전달 · 결과 되돌리기
 ├─ bin/device-shell            # 실행 장비 플랫폼 셸에서 명령 하나 실행(LLM 기기 셋업이 씀)
 ├─ run-review.sh               # 카드의 build PR 자동 리뷰 (review)
 ├─ run-review-loop.sh          # 한 PR 을 승인될 때까지 '반영→재리뷰' 반복 (대시보드 '승인까지 루프')
@@ -1230,6 +1239,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ toolchain.js             # 레포 도구 감지(규칙) · LLM 분석 프롬프트/해석 · macOS 설치 스크립트 생성
    ├─ project-toolchains.js    # 프로젝트 레포별 도구 분석 대기열 · toolchains 저장 · 합계
    ├─ device-setup.js          # 실행 장비 프로젝트별 설치(ssh) · 기록 · /api/devices/:id/setup
+   ├─ device-agent.js     # 에이전트를 기기에서 — 기기용 Claude 토큰 저장(0600) · 준비 판정 · 옮길 설정
    ├─ device-reservations.js   # 카드 → 실행 장비 예약(TTL) — 배정 때 잡고 실행이 끝나면 풂
    ├─ device-match.js          # 카드 조건(라벨 · REQUIRES: · 프로젝트 기본값) ↔ 기기 능력 맞추기 · /api/devices/pick 판단
    ├─ device-pick-lines.js     # /api/devices/pick 응답을 run-jira-agent.sh 가 읽는 줄 형식으로

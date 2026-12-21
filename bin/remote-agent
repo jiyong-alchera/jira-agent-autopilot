@@ -1,0 +1,134 @@
+#!/usr/bin/env node
+// remote-agent — 카드 에이전트(claude -p)를 실행 장비에서 돌린다. lib-engine.sh 의 engine_exec 가 claude 대신 부른다.
+//   remote-agent --device <id> --key KEY --base <CLONE_BASE> [--dirs "<repo 폴더>\n…"] -- <claude 인자…>
+// 표준입력 = 프롬프트, 표준출력 = claude stream-json, 종료 코드 = 기기 쪽 claude 의 것.
+// 순서: 작업 폴더(.git 포함) · 카드 상태 파일을 기기로 동기화 → 프롬프트의 메인 경로를 기기 경로로 바꿈 →
+//       자격 증명을 환경 변수로만 넘겨(기기에 저장하지 않음) claude 실행 → 결과를 메인으로 되돌려 동기화.
+// 시작 전에 실패하면(연결 · 동기화 · 토큰 없음) 98 로 끝나 호출한 쪽이 메인 디바이스에서 다시 돌린다.
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+const { spawn, spawnSync } = require("child_process");
+
+const ROOT = path.resolve(__dirname, "..");
+const STATE = path.join(ROOT, "repos", ".state", "devices");
+const { sshArgs } = require(path.join(ROOT, "dashboard", "devices.js"));
+const { readSecrets } = require(path.join(ROOT, "dashboard", "device-agent.js"));
+const { SYNC_EXCLUDES } = require(path.join(ROOT, "dashboard", "device-jobs.js"));
+
+const PRE_FAIL = 98;
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const say = (m) => process.stderr.write(`[remote-agent] ${m}\n`);
+// 작업 폴더는 .git 까지 옮겨야 기기에서 커밋 · 푸시할 수 있다. 무거운 설치 · 빌드 결과만 뺀다.
+const EXCLUDES = SYNC_EXCLUDES.filter((x) => x !== ".git/");
+
+function parse(argv) {
+  const o = { device: process.env.AW_DEVICE || "", key: process.env.AW_KEY || "", base: "", dirs: [], args: [] };
+  const i = argv.indexOf("--");
+  const head = i < 0 ? argv : argv.slice(0, i);
+  o.args = i < 0 ? [] : argv.slice(i + 1);
+  for (let k = 0; k < head.length; k++) {
+    const a = head[k], v = () => head[++k];
+    if (a === "--device") o.device = v();
+    else if (a === "--key") o.key = v();
+    else if (a === "--base") o.base = path.resolve(v());
+    else if (a === "--dirs") o.dirs = String(v() || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  }
+  return o;
+}
+
+function loadDevice(id) {
+  const list = JSON.parse(fs.readFileSync(path.join(STATE, "devices.json"), "utf8"));
+  return (Array.isArray(list) ? list : list.devices || []).find((d) => d.id === id || d.name === id);
+}
+
+function readStdin() {
+  return new Promise((resolve) => { let b = ""; process.stdin.setEncoding("utf8"); process.stdin.on("data", (c) => (b += c)); process.stdin.on("end", () => resolve(b)); });
+}
+
+function rsync(args) {
+  const r = spawnSync("rsync", args, { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`rsync 실패(${r.status}): ${(r.stderr || "").trim().split("\n").slice(-2).join(" / ")}`);
+}
+
+async function main() {
+  const o = parse(process.argv.slice(2));
+  if (!o.device || !o.key || !o.base) { say("--device · --key · --base 가 필요합니다"); process.exit(2); }
+  const d = loadDevice(o.device);
+  if (!d) { say(`기기 ${o.device} 를 찾을 수 없습니다`); process.exit(PRE_FAIL); }
+  const token = readSecrets(STATE).claudeToken;
+  if (!token) { say("기기용 Claude 토큰이 등록되지 않았습니다"); process.exit(PRE_FAIL); }
+  const ssh = sshArgs(d, path.join(STATE, "known_hosts"));
+  const sshCmd = ["ssh", ...ssh.slice(0, -1)].map(shq).join(" ");
+  const target = ssh[ssh.length - 1];
+  const prompt = await readStdin();
+
+  // 기기 쪽 절대 경로 — 프롬프트 · 결과의 경로를 맞추려면 $HOME 을 알아야 한다.
+  const home = spawnSync("ssh", [...ssh, "printf %s \"$HOME\""], { encoding: "utf8", timeout: 20000 });
+  if (home.status !== 0 || !home.stdout.trim()) { say(`기기에 연결하지 못했습니다: ${(home.stderr || "").trim()}`); process.exit(PRE_FAIL); }
+  const rel = `${d.workDir || "autopilot-worker"}/agent/${o.key}`;
+  const rbase = `${home.stdout.trim()}/${rel}/repos`;
+  const jobId = `j-${crypto.randomBytes(4).toString("hex")}`;
+  const t0 = Date.now();
+
+  const dirs = o.dirs.filter((x) => fs.existsSync(x) && path.dirname(path.resolve(x)) === o.base);
+  try {
+    for (const dir of dirs) {
+      const a = ["-az", "--delete"]; for (const x of EXCLUDES) a.push("--exclude", x);
+      rsync([...a, "--rsync-path", `mkdir -p ${rbase} && rsync`, "-e", sshCmd, `${dir}/`, `${target}:${rbase}/${path.basename(dir)}/`]);
+    }
+    const st = path.join(o.base, ".state");
+    const mine = fs.existsSync(st) ? fs.readdirSync(st).filter((f) => f.startsWith(`${o.key}.`) && !f.endsWith(".lock")) : [];
+    if (mine.length) rsync(["-az", "--rsync-path", `mkdir -p ${rbase}/.state && rsync`, "-e", sshCmd, ...mine.map((f) => path.join(st, f)), `${target}:${rbase}/.state/`]);
+  } catch (e) { say(`동기화 실패: ${e.message}`); process.exit(PRE_FAIL); }
+  say(`${d.name}(${d.host}) ${rbase} 로 동기화 ${dirs.length}개 폴더 · ${Math.round((Date.now() - t0) / 100) / 10}초 — 기기에서 claude 실행`);
+
+  const env = {
+    CLAUDE_CODE_OAUTH_TOKEN: token,
+    GH_TOKEN: process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "", GITHUB_TOKEN: process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "",
+    ATLASSIAN_EMAIL: process.env.ATLASSIAN_EMAIL || "", ATLASSIAN_TOKEN: process.env.ATLASSIAN_TOKEN || "",
+    JIRA_SITE: process.env.JIRA_SITE || "", JIRA_CLOUD_ID: process.env.JIRA_CLOUD_ID || "",
+    CLAUDE_CODE_ARTIFACT: process.env.CLAUDE_CODE_ARTIFACT || "0",
+    // 기기에서 HTTPS 푸시 — 메인 디바이스 GitHub 토큰을 자격 증명 도우미로 쓴다(기기 git 설정은 바꾸지 않음).
+    GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "credential.https://github.com.helper", GIT_CONFIG_VALUE_0: "",
+    GIT_CONFIG_KEY_1: "credential.https://github.com.helper", GIT_CONFIG_VALUE_1: "!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f",
+    AW_KEY: o.key, AW_ON_DEVICE: "1",
+  };
+  const mark = `AW_PROMPT_${crypto.randomBytes(6).toString("hex")}`;
+  const local = o.base.replace(/\/$/, "");
+  const remotePrompt = prompt.split(local).join(rbase);
+  // 비밀은 표준입력 스크립트로만 넘긴다(기기 ps · 디스크에 남지 않게). 프롬프트 파일에는 비밀이 없다.
+  const script = [
+    'export PATH="$HOME/.local/bin:$HOME/autopilot-worker/tools/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; [ -f "$HOME/autopilot-worker/tools/env.sh" ] && . "$HOME/autopilot-worker/tools/env.sh"',
+    ...Object.entries(env).map(([k, v]) => `export ${k}=${shq(v)}`),
+    `mkdir -p ${shq(rbase)} && cd ${shq(rbase)} || exit ${PRE_FAIL}`,
+    `cat > ../.prompt <<'${mark}'`, remotePrompt.replace(/\n?$/, "\n") + mark,
+    `echo $$ > ../.aw-agent.pid`,
+    `exec /bin/bash -c 'exec claude "$@" < ../.prompt' aw-job:agent/${o.key}/${jobId} ${o.args.map(shq).join(" ")}`,
+    "",
+  ].join("\n");
+
+  const child = spawn("ssh", [...ssh.slice(0, -1), "-T", target, "bash -s"], { stdio: ["pipe", "inherit", "inherit"] });
+  let stopping = false;
+  const stopRemote = () => {
+    if (stopping) return; stopping = true;
+    spawnSync("ssh", [...ssh, `p=$(cat ${shq(`${rbase}/../.aw-agent.pid`)} 2>/dev/null); [ -n "$p" ] && { pkill -TERM -P "$p"; kill -TERM "$p"; sleep 3; pkill -KILL -P "$p"; kill -KILL "$p"; } 2>/dev/null; true`], { timeout: 20000 });
+  };
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => { stopRemote(); child.kill("SIGTERM"); });
+  child.stdin.end(script);
+  const code = await new Promise((r) => child.on("close", (c) => r(c == null ? 1 : c)));
+
+  // 결과 되돌리기 — 커밋 · 브랜치 · 요약 파일. 무거운 산출물은 양쪽 모두 건드리지 않는다.
+  try {
+    for (const dir of dirs) {
+      const a = ["-az", "--delete"]; for (const x of EXCLUDES) a.push("--exclude", x);
+      rsync([...a, "-e", sshCmd, `${target}:${rbase}/${path.basename(dir)}/`, `${dir}/`]);
+    }
+    rsync(["-az", "--exclude", `${o.key}.lock`, "--include", `${o.key}.*`, "--include", `${o.key}.*/**`, "--exclude", "*", "-e", sshCmd, `${target}:${rbase}/.state/`, `${path.join(o.base, ".state")}/`]);
+  } catch (e) { say(`결과 되돌리기 실패: ${e.message}`); }
+  say(`기기 실행 종료(코드 ${code}) · ${Math.round((Date.now() - t0) / 1000)}초`);
+  process.exit(code);
+}
+
+main().catch((e) => { say(e.message); process.exit(PRE_FAIL); });

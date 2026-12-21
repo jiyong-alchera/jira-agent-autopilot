@@ -557,12 +557,13 @@ fi
 # ===== 실행 장비 — build 계열(build · 리뷰 반영 · CI 수정 · 충돌 해소)의 빌드 · 테스트를 돌릴 사내 기기 =====
 # 대시보드가 카드 라벨(worker-*) · plan 의 REQUIRES: · 프로젝트 기본값과 기기 사양을 맞춰 고른다. claude · git · PR 은 메인 디바이스에서.
 DEVICE_INSTR=""
+AGENT_DEVICE=""; AGENT_INSTR=""
 if [[ "${PHASE}" != "plan" && -n "${DASHBOARD_URL:-}" ]] && command -v curl >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
   if [[ -n "${CI_FIX:-}" ]]; then AW_PHASE=ci; elif [[ -n "${RESOLVE_CONFLICT:-}" ]]; then AW_PHASE=conflict; elif [[ -n "${REWORK:-}" ]]; then AW_PHASE=rework; else AW_PHASE=build; fi
   _pick="$(curl -s -m 20 -X POST -H 'Content-Type: application/json' \
     -d "{\"project\":\"${PROJECT_ID:-}\",\"key\":\"${ISSUE_KEY}\"}" "${DASHBOARD_URL}/api/devices/pick" 2>/dev/null || true)"
   _pick_lines="$(printf '%s' "${_pick}" | node "${SELF_DIR}/dashboard/device-pick-lines.js" 2>/dev/null || true)"
-  { IFS= read -r _dev_id; IFS= read -r _dev_name; IFS= read -r _dev_os; IFS= read -r _dev_caps; IFS= read -r _dev_unmet; IFS= read -r _dev_req; IFS= read -r _dev_reason; } <<< "${_pick_lines}"
+  { IFS= read -r _dev_id; IFS= read -r _dev_name; IFS= read -r _dev_os; IFS= read -r _dev_caps; IFS= read -r _dev_unmet; IFS= read -r _dev_req; IFS= read -r _dev_reason; IFS= read -r _dev_agent; } <<< "${_pick_lines}"
   if [[ -n "${_dev_id:-}" ]]; then
     export AW_DEVICE="${_dev_id}" AW_KEY="${ISSUE_KEY}" AW_PHASE AW_DASHBOARD_URL="${DASHBOARD_URL}" AW_PROJECT_ID="${PROJECT_ID:-}"
     export PATH="${SELF_DIR}/bin:${PATH}"
@@ -588,6 +589,18 @@ if [[ "${PHASE}" != "plan" && -n "${DASHBOARD_URL:-}" ]] && command -v curl >/de
   - 기기에 연결할 수 없거나 동기화가 실패하면(종료 코드 2 · 98) 메인 디바이스에서 같은 검증을 돌리고, 그 사실을 PR 본문 검증 절에 적으세요.
   - git(커밋 · push · rebase) · gh · Jira 작업은 메인 디바이스(로컬)에서 합니다. 기기에서 git 명령을 돌리지 마세요.
   - PR 본문 검증 절에 '실행 장비: ${_dev_name} (${_dev_os})' 와 돌린 명령 · 결과를 남기세요."
+    # 기기가 에이전트 실행을 받으면(에이전트 모드 · claude · gh · 토큰) 코드 개발까지 그 기기에서 — 실패하면 위 지시로 메인 디바이스에서.
+    if [[ "${_dev_agent:-}" == "1" && "$(engine_name)" == "claude" ]]; then
+      AGENT_DEVICE="${_dev_id}"
+      echo ">> [${ISSUE_KEY}] 에이전트도 실행 장비에서: ${_dev_name}"
+      AGENT_INSTR="
+
+[실행 장비 — 이 에이전트는 '${_dev_name}'(${_dev_os} · ${_dev_caps})에서 돌고 있습니다] 코드 수정 · 빌드 · 테스트 · git(커밋 · push) · gh(PR)를 모두 이 기기에서 직접 하세요. remote-run 은 쓰지 않습니다.${_dev_shell}
+  - 작업 폴더는 위에 적힌 경로 그대로입니다(메인 디바이스가 이 기기로 동기화해 두었고, 끝나면 결과를 되가져갑니다). 그 밖의 경로에 결과를 두지 마세요.
+  - GitHub 은 환경 변수 GH_TOKEN 으로 인증됩니다(https push · gh 모두). 기기의 git 설정 · 자격 증명을 바꾸지 마세요.
+  - Atlassian MCP 도구가 없으면 Jira 는 REST 로 하세요: JIRA_SITE · ATLASSIAN_EMAIL · ATLASSIAN_TOKEN 환경 변수로 curl(Basic 인증).
+  - PR 본문 검증 절에 '실행 장비: ${_dev_name} (${_dev_os}) — 에이전트 실행' 과 돌린 명령 · 결과를 남기세요."
+    fi
   elif [[ -n "${_dev_unmet:-}" ]]; then
     echo ">> [${ISSUE_KEY}] 실행 장비: 없음 — ${_dev_reason}"
     DEVICE_INSTR="
@@ -599,7 +612,9 @@ if [[ "${PHASE}" != "plan" && -n "${DASHBOARD_URL:-}" ]] && command -v curl >/de
 fi
 
 # 첨부(이미지·문서) 인식 지시와 프로젝트 규칙(설정 agentRules)을 모든 단계(plan/build/rework/ci/conflict) 프롬프트에 공통 추가
-PROMPT="${PROMPT}${DEVICE_INSTR}${IMAGE_INSTR}${DOC_INSTR}${EPIC_CTX}${SENTRY_INSTR:-}${JIRA_CTX}${CONTEXT_INSTR}${PROJECT_RULES_INSTR:-}"
+_PROMPT_TAIL="${IMAGE_INSTR}${DOC_INSTR}${EPIC_CTX}${SENTRY_INSTR:-}${JIRA_CTX}${CONTEXT_INSTR}${PROJECT_RULES_INSTR:-}"
+PROMPT_AGENT="${PROMPT}${AGENT_INSTR}${_PROMPT_TAIL}"
+PROMPT="${PROMPT}${DEVICE_INSTR}${_PROMPT_TAIL}"
 
 # ===== 실행 + 실패 재시도/백오프 처리 =====
 # claude 가 0이 아닌 코드로 종료하면 실패로 보고 카드별 실패 카운터를 증가시킨다.
@@ -629,7 +644,15 @@ if [[ "$(engine_name)" == "claude" ]]; then
   echo ">> [${ISSUE_KEY}] 모델: ${MODEL:-엔진 기본값} (${RUN_KIND})"
 fi
 echo ">> [${ISSUE_KEY}] Artifact 도구: $([[ "${CLAUDE_ARTIFACT}" == "1" ]] && echo 켬 || echo 끔)"
-engine_exec "${PROMPT}" "${CLAUDE_LOG}" "${CLAUDE_OUT}"
+if [[ -n "${AGENT_DEVICE}" ]]; then
+  engine_exec_remote "${PROMPT_AGENT}" "${CLAUDE_LOG}" "${CLAUDE_OUT}" "${AGENT_DEVICE}" "${ISSUE_KEY}" "${CLONE_BASE}" "$(printf '%s\n' ${REPO_DIRS[@]+"${REPO_DIRS[@]}"})"
+  if [[ "${ENGINE_STATUS}" -eq 98 ]]; then
+    echo ">> [${ISSUE_KEY}] 실행 장비에서 에이전트를 시작하지 못해 메인 디바이스에서 실행합니다(빌드 · 테스트는 remote-run)"
+    engine_exec "${PROMPT}" "${CLAUDE_LOG}" "${CLAUDE_OUT}"
+  fi
+else
+  engine_exec "${PROMPT}" "${CLAUDE_LOG}" "${CLAUDE_OUT}"
+fi
 [[ "${ENGINE_STATUS}" -eq 0 ]]; CLAUDE_OK=$?
 set -e
 

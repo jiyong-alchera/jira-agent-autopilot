@@ -66,6 +66,17 @@
 <h1>실행 장비 <a class="nav" href="/">← 대시보드</a></h1>
 <p class="hint">오토파일럿이 SSH 키로 접속해 빌드·테스트를 돌릴 사내 기기입니다. 기기에는 로그인·토큰을 두지 않고, 비밀번호 인증은 쓰지 않습니다. 메인 디바이스의 공개키가 기기의 <code>~/.ssh/authorized_keys</code>(Windows 관리자 계정은 <code>C:\ProgramData\ssh\administrators_authorized_keys</code>)에 있어야 합니다. Windows 는 「선택적 기능」에서 OpenSSH 서버를 켜 두세요.</p>
 
+<h2>에이전트를 기기에서</h2>
+<div class="card">
+  <p class="hint">켜 둔 기기(macOS · Linux)에 카드가 배정되면 코드 수정 · 빌드 · 테스트 · 커밋 · PR 까지 그 기기에서 돕니다. Claude · GitHub · Jira 자격 증명은 메인 디바이스에만 두고 실행할 때 환경 변수로만 넘깁니다(기기에 저장 안 함). Claude 는 메인 로그인과 충돌하지 않도록 무인 실행용 토큰을 씁니다 — 메인 디바이스 터미널에서 <code>claude setup-token</code> 을 실행해 나온 <code>sk-ant-…</code> 토큰을 아래에 넣으세요.</p>
+  <form id="agent-token" class="row" style="margin-top:8px">
+    <span id="agent-token-st" class="tag">확인 중</span>
+    <input name="token" type="password" autocomplete="off" placeholder="sk-ant-oat01-…" style="flex:1;min-width:260px" aria-label="기기용 Claude 토큰">
+    <button class="primary" type="submit">저장</button>
+    <button type="button" id="agent-token-del">지우기</button>
+  </form>
+</div>
+
 <h2>기기 추가</h2>
 <div class="card">
 <form id="add">
@@ -203,6 +214,7 @@
         ${liveRows(d)}
         ${setupRows(d)}
         ${jobRows(d)}
+        ${agentRow(d)}
         ${specRows(d.specs)}
         <div class="hint">매칭 능력: ${(d.capabilities || []).map((c) => `<span class="tag">${esc(c)}</span>`).join("") || "-"}</div>
         <div class="row" style="margin-top:10px">
@@ -217,6 +229,29 @@
   let cache = [];
   const jobsBy = {};
   const setupBy = {};
+  const agentBy = {};
+  function agentRow(d) {
+    const a = agentBy[d.id];
+    if (!a || !["mac", "linux"].includes(((d.specs && d.specs.os) || "").toLowerCase())) return "";
+    const st = a.ready ? `<span class="tag ok" style="background:rgba(16,185,129,.15);color:#6ee7b7">에이전트 실행 가능</span>` : `<span class="hint">${esc((a.missing || []).join(" · "))}</span>`;
+    return `<div class="row" style="margin-top:10px"><b style="font-size:13px">에이전트 실행</b>
+      <button data-act="agentmode">${d.agentMode ? "끄기" : "켜기"}</button>
+      <button data-act="agentprep">준비(claude · gh · 설정 설치)</button> ${st}</div>`;
+  }
+  async function loadToken() {
+    try { const r = await api("GET", "/api/devices/agent-token"); $("#agent-token-st").textContent = r.set ? "토큰 등록됨" : "토큰 없음"; } catch {}
+  }
+  $("#agent-token").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const t = e.target.token.value.trim(); if (!t) return;
+    try { await api("PUT", "/api/devices/agent-token", { token: t }); e.target.reset(); msg("기기용 Claude 토큰을 저장했습니다."); await loadToken(); await load(); } catch (er) { msg(er.message, true); }
+  });
+  $("#agent-token-del").addEventListener("click", async () => {
+    if (!confirm("기기용 Claude 토큰을 지울까요? 기기 에이전트 실행이 멈추고 카드는 메인 디바이스에서 돕니다.")) return;
+    try { await api("DELETE", "/api/devices/agent-token"); msg("지웠습니다."); await loadToken(); await load(); } catch (er) { msg(er.message, true); }
+  });
+  loadToken();
+
   async function load() {
     try {
       cache = (await api("GET", "/api/devices")).devices;
@@ -224,6 +259,7 @@
         try { hist[d.id] = (await api("GET", `/api/devices/${d.id}/metrics?hours=1`)).points; } catch {}
         try { jobsBy[d.id] = (await api("GET", `/api/devices/jobs?device=${encodeURIComponent(d.id)}&limit=8`)).jobs; } catch {}
         try { setupBy[d.id] = (await api("GET", `/api/devices/${d.id}/setup`)).projects; } catch {}
+        try { agentBy[d.id] = await api("GET", `/api/devices/${d.id}/agent`); } catch {}
       }));
       if (!document.querySelector(".lab")) render(cache);
     } catch (e) { msg(e.message, true); }
@@ -251,6 +287,12 @@
       if (act === "setupall") { await api("POST", `/api/devices/${id}/setup`, {}); msg("모든 활성 프로젝트 설치를 차례로 시작했습니다."); }
       if (act === "stopjob") { msg("기기 작업을 멈추는 중…"); await api("POST", `/api/devices/${id}/jobs/${b.dataset.job}/stop`); msg("멈췄습니다."); }
       if (act === "toggle") await api("PATCH", `/api/devices/${id}`, { enabled: !d.enabled });
+      if (act === "agentmode") { await api("PATCH", `/api/devices/${id}`, { agentMode: !d.agentMode }); msg(d.agentMode ? "에이전트 실행을 껐습니다." : "에이전트 실행을 켰습니다. 준비가 끝나야 카드가 이 기기에서 돕니다."); }
+      if (act === "agentprep") {
+        msg("claude · gh 설치와 설정 복사 중… (수 분)");
+        const r = await api("POST", `/api/devices/${id}/agent/prepare`);
+        msg(r.ready ? `준비됐습니다${r.smoke ? " — claude 실행 확인" : ""}.` : `준비 결과: ${(r.missing || []).join(" · ") || "확인 필요"}${r.smoke === false ? " · claude 실행 확인 실패" : ""}`, !r.ready);
+      }
       if (act === "labels") {
         const card = b.closest(".card");
         if (!card.querySelector(".lab")) {

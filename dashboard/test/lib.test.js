@@ -374,7 +374,9 @@ test("projectRulesInstr: 대시보드·루프 env 와 에이전트·리뷰 프�
   assert.equal(projectEnv({ id: "p", repos: [] }, {}).env.PROJECT_RULES_INSTR, "");
   const root = path.join(__dirname, "..", "..");
   const agent = fs.readFileSync(path.join(root, "run-jira-agent.sh"), "utf8");
-  assert.match(agent, /^PROMPT="\$\{PROMPT\}.*\$\{PROJECT_RULES_INSTR:-\}"$/m, "run-jira-agent.sh 공통 꼬리말에 규칙이 빠졌습니다");
+  assert.match(agent, /^_PROMPT_TAIL=".*\$\{PROJECT_RULES_INSTR:-\}"$/m, "run-jira-agent.sh 공통 꼬리말에 규칙이 빠졌습니다");
+  assert.match(agent, /^PROMPT="\$\{PROMPT\}\$\{DEVICE_INSTR\}\$\{_PROMPT_TAIL\}"$/m, "메인 디바이스 프롬프트에 꼬리말이 빠졌습니다");
+  assert.match(agent, /^PROMPT_AGENT="\$\{PROMPT\}\$\{AGENT_INSTR\}\$\{_PROMPT_TAIL\}"$/m, "기기 에이전트 프롬프트에 꼬리말이 빠졌습니다");
   const review = fs.readFileSync(path.join(root, "run-review.sh"), "utf8");
   assert.ok(review.includes('PROMPT="${PROMPT}${PROJECT_RULES_INSTR}'), "run-review.sh 리뷰 프롬프트에 규칙이 빠졌습니다");
   const server = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
