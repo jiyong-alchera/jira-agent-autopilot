@@ -43,7 +43,9 @@ ${have}
 6. Playwright 브라우저 · npm/pnpm/maven/go 의존성은 설치하지 않는다(레포 실행 때 받는다). gradle 은 레포의 gradlew 를 쓰므로 설치하지 않는다. pnpm · yarn 은 corepack 으로 켠다.
 7. docker: macOS 는 colima + docker CLI + compose, Linux 는 docker 엔진(sudo 로 설치 · 사용자를 docker 그룹에), Windows 는 WSL2(wsl --install --no-distribution) → Docker Desktop(winget install Docker.DockerDesktop, 설치 인자 --accept-license) 를 관리자 세션으로 설치하고, 로그인 없이도 엔진이 뜨도록 설정한 뒤 docker info · docker compose version 으로 검증한다.
 8. 각 도구를 설치한 뒤 버전 확인 명령으로 검증한다. 검증이 안 되면 fail 로 적는다.
-9. 사람에게 묻지 않는다. 판단이 필요하면 안전한 쪽으로 정하고 notes 에 남긴다.
+9. 명령을 백그라운드로 돌리지 않는다(run_in_background 금지). 오래 걸리는 설치는 device-shell --timeout 3000 과 Bash timeout 을 넉넉히 주고 끝날 때까지 기다린다 — 이 실행은 마지막 @@result 줄을 내고 끝나야 결과가 남는다.
+10. Windows 에서 WSL 은 기능 켜기만으로는 동작하지 않는다. wsl --install 이 SSH 세션에서 실패하면 winget install --id Microsoft.WSL --scope machine 으로 WSL 본체를 설치하고 wsl --version 으로 확인한다.
+11. 사람에게 묻지 않는다. 판단이 필요하면 안전한 쪽으로 정하고 notes 에 남긴다.
 
 [마지막 출력 — 반드시]
 맨 마지막 줄에 정확히 다음 형식 한 줄만 쓴다(앞뒤 코드펜스 금지):

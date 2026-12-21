@@ -2562,7 +2562,9 @@ function deviceSetupAgent({ deviceId, prompt, logFile, timeoutMs }) {
   return new Promise((resolve) => {
     const work = path.join(SCRIPTS_DIR, "repos", ".state", "devices", "setup", "work");
     fs.mkdirSync(work, { recursive: true });
-    const env = { ...process.env, PATH: `${path.join(SCRIPTS_DIR, "bin")}:${process.env.PATH}`, AW_DEVICE: deviceId, AW_SETUP_LOG: logFile, AW_DASHBOARD_URL: `http://127.0.0.1:${PORT}`, CLAUDE_CODE_ARTIFACT: "0" };
+    const env = { ...process.env, PATH: `${path.join(SCRIPTS_DIR, "bin")}:${process.env.PATH}`, AW_DEVICE: deviceId, AW_SETUP_LOG: logFile, AW_DASHBOARD_URL: `http://127.0.0.1:${PORT}`, CLAUDE_CODE_ARTIFACT: "0",
+      // 설치 한 번이 10분을 넘을 수 있어 Bash 도구 제한을 늘린다 — 짧으면 에이전트가 백그라운드로 돌리고 결과 없이 끝난다.
+      BASH_DEFAULT_TIMEOUT_MS: "1800000", BASH_MAX_TIMEOUT_MS: "3600000" };
     const cl = spawn("claude", ["-p", "--model", DEVICE_SETUP_MODEL, "--output-format", "stream-json", "--verbose",
       "--allowedTools", "Bash(device-shell:*)", "--disallowedTools", "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent"], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] });
     const rd = spawn("node", [path.join(SCRIPTS_DIR, "render-claude-stream.js"), logFile], { cwd: work, stdio: ["pipe", "pipe", "pipe"] });
