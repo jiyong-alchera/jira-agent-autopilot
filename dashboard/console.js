@@ -236,6 +236,7 @@ class ConsoleHub {
     this.sessionLookup = sessionLookup; // (sessionId) → {cwd,title}|null — 로컬 세션 이어받기용
     this.convs = new Map();
     this.nameLocks = {};          // name → {salt, hash}
+    this.viewTokens = new Map();  // 열람 토큰 → {name, exp} — 비밀번호 확인 뒤 스트림 · 답 페이지 링크용(메모리, 12시간)
     this.turnIndex = new Map();  // turnId → convId
     this.live = new Map();       // turnId → {child, listeners:Set}
     this.viewedAt = new Map();   // convId → ms. 최근에 누가 열어 본 대화는 자동 보관에서 뺀다(메모리에만)
@@ -289,8 +290,26 @@ class ConsoleHub {
       if (!checkPassword(password, rec)) throw Object.assign(new Error("이름과 비밀번호가 맞지 않습니다"), { code: 403 });
       return true;
     }
-    if (claim && password) { this.nameLocks[name] = hashPassword(password); this._saveLocks(); }
+    if (!password) throw Object.assign(new Error("이름에 쓸 비밀번호를 넣어 주세요 — 이름과 비밀번호가 같아야 그 세션 기록을 보고 이어 쓸 수 있습니다"), { code: claim ? 400 : 403 });
+    if (!claim) throw Object.assign(new Error("이 이름은 아직 비밀번호가 없습니다 — 비밀번호를 넣어 한 번 보내면 잠기고 그 뒤로 기록을 볼 수 있습니다"), { code: 403 });
+    this.nameLocks[name] = hashPassword(password); this._saveLocks();
     return true;
+  }
+
+  issueView(name) {
+    const now = this.now();
+    for (const [k, v] of this.viewTokens) if (v.exp < now) this.viewTokens.delete(k);
+    const tok = crypto.randomBytes(18).toString("base64url");
+    this.viewTokens.set(tok, { name, exp: now + 12 * 3600 * 1000 });
+    return tok;
+  }
+
+  // 열람 확인 — 그 이름의 비밀번호 또는 비밀번호 확인 뒤 받은 열람 토큰. 이름이 없는(예전) 대화는 막는다.
+  canView(name, { password = "", view = "" } = {}) {
+    if (!name) return false;
+    if (view) { const v = this.viewTokens.get(view); if (v && v.name === name && v.exp >= this.now()) return true; }
+    if (!this.isLocked(name)) return false;
+    return checkPassword(password, this.nameLocks[name]);
   }
 
   _load() {
@@ -336,7 +355,7 @@ class ConsoleHub {
   summary(c) {
     const last = (c.turns || [])[c.turns.length - 1];
     return {
-      id: c.id, name: c.name || "", title: c.title, backend: c.backend, sessionId: c.sessionId || "", cwd: c.cwd,
+      id: c.id, name: c.name || "", title: c.name || c.title, backend: c.backend, sessionId: c.sessionId || "", cwd: c.cwd,
       createdAt: c.createdAt, updatedAt: c.updatedAt, turns: (c.turns || []).length,
       status: last ? last.status : "idle", statusLabel: STATUS_LABEL[last ? last.status : "idle"],
       archived: !!c.archivedAt, archivedAt: c.archivedAt || "",

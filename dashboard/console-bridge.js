@@ -1,5 +1,5 @@
 // 파일 브리지 — 화면·HTTP 없이 폴더로 콘솔에 명령을 주고받는다(Mac 이 잠겨도 파일 동기화만 되면 된다).
-//   inbox/<아무이름>.json  {"id","message","name?","conversationId?"}  — name 없으면 기본 이름(muse) 갈래   → 받으면 done/ 으로 옮긴다
+//   inbox/<아무이름>.json  {"id","message","name?","password","conversationId?"}  — name 없으면 기본 이름(muse) 갈래, 비밀번호 필수   → 받으면 done/ 으로 옮긴다
 //   outbox/<id>.json       {"id","status":"실행 중|완료|실패","answer","conversationId","requestId"}
 const fs = require("fs");
 const path = require("path");
@@ -66,7 +66,7 @@ function createBridge({ hub, dir = DEFAULT_DIR, intervalMs = 3000, now = () => D
     const conversationId = String((msg && msg.conversationId) || "");
     let r;
     try {
-      r = hub.send({ conversationId, name: (msg && msg.name) || "", text: msg && msg.message });
+      r = hub.send({ conversationId, name: (msg && msg.name) || "", password: (msg && msg.password) || "", text: msg && msg.message });
     } catch (e) {
       if (e && e.code === 409) return; // 같은 대화가 아직 실행 중 — 다음 확인 때 다시
       writeOut({ id, status: STATUS.failed, answer: String((e && e.message) || e), conversationId, requestId: "" });

@@ -91,7 +91,7 @@ test("hub: 보내기 → 이벤트 → 완료, 세션 ID 를 기억해 다음 �
   const spawnFn = fakeSpawn();
   const stateDir = tmp("cstate-");
   const hub = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, guide: "G", defaultCwd: stateDir, env: ENV });
-  const r = hub.send({ text: "EKYB 진행 상황" });
+  const r = hub.send({ password: "pw", text: "EKYB 진행 상황" });
   assert.strictEqual(r.turn.status, "running");
   const seen = [];
   hub.subscribe(r.turn.id, (e) => seen.push(e.type));
@@ -112,7 +112,7 @@ test("hub: 보내기 → 이벤트 → 완료, 세션 ID 를 기억해 다음 �
   assert.ok(seen.includes("event") && seen.includes("answer") && seen.includes("end"));
   assert.match(C.turnAsText(turn), /^상태: 완료 · 요청 ID t-/);
 
-  hub.send({ conversationId: conversation.id, text: "다음" });
+  hub.send({ password: "pw", conversationId: conversation.id, text: "다음" });
   const args = spawnFn.calls[1].args;
   assert.strictEqual(args[args.indexOf("--resume") + 1], "sess-1");
 });
@@ -120,27 +120,27 @@ test("hub: 보내기 → 이벤트 → 완료, 세션 ID 를 기억해 다음 �
 test("hub: 실행 중인 대화에는 다시 보낼 수 없고(409), 실패는 오류와 함께 남는다", async () => {
   const spawnFn = fakeSpawn();
   const hub = new C.ConsoleHub({ stateDir: tmp("cstate-"), adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, env: ENV });
-  const r = hub.send({ text: "a" });
-  assert.throws(() => hub.send({ conversationId: r.conversation.id, text: "b" }), (e) => e.code === 409 && e.turnId === r.turn.id);
+  const r = hub.send({ password: "pw", text: "a" });
+  assert.throws(() => hub.send({ password: "pw", conversationId: r.conversation.id, text: "b" }), (e) => e.code === 409 && e.turnId === r.turn.id);
   spawnFn.calls[0].child.stderr.write("인증 실패\n");
   await flush();
   await spawnFn.calls[0].close(1);
   const t = hub.getTurn(r.turn.id).turn;
   assert.strictEqual(t.status, "failed");
   assert.match(t.error, /인증 실패/);
-  assert.throws(() => hub.send({ text: "  " }), (e) => e.code === 400);
-  assert.throws(() => hub.send({ conversationId: "c-없음", text: "x" }), (e) => e.code === 404);
+  assert.throws(() => hub.send({ password: "pw", text: "  " }), (e) => e.code === 400);
+  assert.throws(() => hub.send({ password: "pw", conversationId: "c-없음", text: "x" }), (e) => e.code === 404);
 });
 
 test("hub: 이어받을 수 없는 엔진에는 앞선 대화를 프롬프트에 붙인다", async () => {
   const spawnFn = fakeSpawn();
   const hub = new C.ConsoleHub({ stateDir: tmp("cstate-"), adapters: [alwaysAvailable(C.makeCommandAdapter({ command: "agent" }))], spawnFn, env: ENV });
-  const r = hub.send({ backend: "command", text: "첫 질문" });
+  const r = hub.send({ password: "pw", backend: "command", text: "첫 질문" });
   spawnFn.calls[0].emitLines(["첫 답"]);
   await flush();
   await spawnFn.calls[0].close(0);
   assert.strictEqual(hub.getTurn(r.turn.id).turn.answer, "첫 답");
-  hub.send({ conversationId: r.conversation.id, text: "둘째" });
+  hub.send({ password: "pw", conversationId: r.conversation.id, text: "둘째" });
   assert.match(spawnFn.calls[1].stdin, /\[앞선 대화\][\s\S]*첫 질문[\s\S]*첫 답[\s\S]*\[이번 요청\]\n둘째$/);
   assert.throws(() => hub.createConversation({ backend: "command", sessionId: "abc" }), (e) => e.code === 400);
 });
@@ -148,7 +148,7 @@ test("hub: 이어받을 수 없는 엔진에는 앞선 대화를 프롬프트에
 test("hub: 중단하면 canceled 로 끝난다", async () => {
   const spawnFn = fakeSpawn();
   const hub = new C.ConsoleHub({ stateDir: tmp("cstate-"), adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, env: ENV });
-  const r = hub.send({ text: "오래 걸리는 일" });
+  const r = hub.send({ password: "pw", text: "오래 걸리는 일" });
   hub.cancel(r.turn.id);
   await spawnFn.calls[0].close(null);
   assert.strictEqual(hub.getTurn(r.turn.id).turn.status, "canceled");
@@ -157,7 +157,7 @@ test("hub: 중단하면 canceled 로 끝난다", async () => {
 test("hub: waitTurn 은 끝나면 바로, 아니면 시간이 되면 돌려준다", async () => {
   const spawnFn = fakeSpawn();
   const hub = new C.ConsoleHub({ stateDir: tmp("cstate-"), adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, env: ENV });
-  const r = hub.send({ text: "x" });
+  const r = hub.send({ password: "pw", text: "x" });
   const short = await hub.waitTurn(r.turn.id, 20);
   assert.strictEqual(short.status, "running");
   const p = hub.waitTurn(r.turn.id, 5000);
@@ -170,7 +170,7 @@ test("hub: waitTurn 은 끝나면 바로, 아니면 시간이 되면 돌려준�
 test("hub: 저장된 대화를 다시 읽고, 실행 중이던 요청은 끊긴 것으로 표시한다", () => {
   const stateDir = tmp("cstate-");
   const hub = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn: fakeSpawn(), env: ENV });
-  const r = hub.send({ text: "x" });
+  const r = hub.send({ password: "pw", text: "x" });
   const hub2 = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn: fakeSpawn(), env: ENV });
   const t = hub2.getTurn(r.turn.id).turn;
   assert.strictEqual(t.status, "failed");
@@ -232,16 +232,16 @@ test("hub: 이름 갈래 — 같은 이름은 같은 세션을 이어 쓰고, �
   const spawnFn = fakeSpawn();
   const stateDir = tmp("cname-");
   const hub = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, defaultCwd: stateDir, env: ENV });
-  const a = hub.send({ name: " 팀 조회 ", text: "첫 질문" });
+  const a = hub.send({ password: "pw", name: " 팀 조회 ", text: "첫 질문" });
   assert.strictEqual(a.conversation.name, "팀 조회");
   spawnFn.calls[0].emitLines(['{"type":"system","subtype":"init","session_id":"s-team"}', JSON.stringify({ type: "result", result: "답1", session_id: "s-team" })]);
   await flush(); await spawnFn.calls[0].close(0);
-  const b = hub.send({ name: "팀 조회", text: "두 번째" });
+  const b = hub.send({ password: "pw", name: "팀 조회", text: "두 번째" });
   assert.strictEqual(b.conversation.id, a.conversation.id, "같은 이름이면 같은 대화");
   const args = spawnFn.calls[1].args;
   assert.strictEqual(args[args.indexOf("--resume") + 1], "s-team");
   await spawnFn.calls[1].close(0);
-  const m = hub.send({ text: "이름 없이" });
+  const m = hub.send({ password: "pw", text: "이름 없이" });
   assert.strictEqual(m.conversation.name, "muse");
   await spawnFn.calls[2].close(0);
   const names = hub.listNames().map((g) => g.name).sort();
@@ -270,7 +270,7 @@ test("claude 어댑터: 레포 참조 폴더를 --add-dir 로, 참조 안내를 
   const stateDir = tmp("cref-");
   const hub = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, guide: "G", defaultCwd: stateDir, env: ENV,
     refs: () => ({ dirs: ["/r/a", "/r/b"], guide: "[레포 코드 참조]" }) });
-  hub.send({ name: "x", text: "질문" });
+  hub.send({ password: "pw", name: "x", text: "질문" });
   const args = spawnFn.calls[0].args;
   assert.deepStrictEqual(args.filter((x, i) => args[i - 1] === "--add-dir"), ["/r/a", "/r/b"]);
   assert.match(args[args.indexOf("--append-system-prompt") + 1], /^G\n\n\[레포 코드 참조\]$/);
@@ -281,12 +281,12 @@ test("hub: 이름 + 비밀번호 — 새 이름은 첫 비밀번호로 잠기고
   const spawnFn = fakeSpawn();
   const stateDir = tmp("cpw-");
   const hub = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, defaultCwd: stateDir, env: ENV });
-  const a = hub.send({ name: "개인", password: "p1", text: "첫" });
+  const a = hub.send({ password: "pw", name: "개인", password: "p1", text: "첫" });
   await spawnFn.calls[0].close(0);
-  assert.throws(() => hub.send({ name: "개인", password: "틀림", text: "x" }), (e) => e.code === 403);
-  assert.throws(() => hub.send({ name: "개인", text: "x" }), (e) => e.code === 403);
-  assert.throws(() => hub.send({ conversationId: a.conversation.id, text: "x" }), (e) => e.code === 403, "대화 ID 로 우회 불가");
-  const b = hub.send({ name: "개인", password: "p1", text: "둘" });
+  assert.throws(() => hub.send({ password: "pw", name: "개인", password: "틀림", text: "x" }), (e) => e.code === 403);
+  assert.throws(() => hub.send({ password: "pw", name: "개인", text: "x" }), (e) => e.code === 403);
+  assert.throws(() => hub.send({ password: "pw", conversationId: a.conversation.id, text: "x" }), (e) => e.code === 403, "대화 ID 로 우회 불가");
+  const b = hub.send({ password: "pw", name: "개인", password: "p1", text: "둘" });
   assert.strictEqual(b.conversation.id, a.conversation.id);
   await spawnFn.calls[1].close(0);
   assert.ok(hub.listNames().find((g) => g.name === "개인").locked);
@@ -296,5 +296,11 @@ test("hub: 이름 + 비밀번호 — 새 이름은 첫 비밀번호로 잠기고
   const hub2 = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn: fakeSpawn(), defaultCwd: stateDir, env: ENV });
   assert.throws(() => hub2.authName("개인", "no"), (e) => e.code === 403);
   assert.ok(hub2.authName("개인", "p1"));
-  assert.ok(hub2.authName("muse", ""));
+  assert.throws(() => hub2.authName("없는이름", ""), (e) => e.code === 403, "비밀번호 없는 이름은 열 수 없다");
+  assert.strictEqual(hub2.canView("개인", { password: "p1" }), true);
+  assert.strictEqual(hub2.canView("개인", { password: "no" }), false);
+  const tok = hub2.issueView("개인");
+  assert.strictEqual(hub2.canView("개인", { view: tok }), true);
+  assert.strictEqual(hub2.canView("다른이름", { view: tok }), false, "열람 토큰은 그 이름에만");
+  assert.throws(() => hub2.send({ name: "새이름", text: "x" }), (e) => e.code === 400, "새 이름은 비밀번호 필수");
 });

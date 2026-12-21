@@ -3,7 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const C = require("./console");
 
-const MANIFEST_VERSION = "2.1";
+const MANIFEST_VERSION = "2.2";
 const WAIT_MAX_S = 600;
 
 function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, baseUrl = "" }) {
@@ -19,10 +19,17 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
 
   app.get("/console", (req, res) => res.sendFile(path.join(publicDir, "console.html")));
 
+  // 이름 + 비밀번호(헤더 X-Console-Password) 또는 열람 토큰(?v=, 헤더 X-Console-View)이 맞아야 그 이름의 기록을 본다.
+  const creds = (req) => ({ password: req.get("x-console-password") || "", view: req.get("x-console-view") || String(req.query.v || "") });
+  const denied = (res, html) => html
+    ? res.status(403).type("html").send("<p>이름과 비밀번호가 맞아야 볼 수 있습니다</p>")
+    : res.status(403).json({ ok: false, locked: true, message: "이름과 비밀번호가 맞아야 볼 수 있습니다" });
+
   // 끝난 답 하나를 읽기 전용 HTML 로 — 화면 조작형 에이전트가 일반 텍스트 응답을 못 읽는 경우가 있어 문단 <p> 로 낸다.
   app.get("/console/answer/:id", (req, res) => {
     const found = hub.getTurn(req.params.id);
     if (!found) return res.status(404).type("html").send("<p>요청을 찾을 수 없습니다</p>");
+    if (!hub.canView(found.conversation.name, creds(req))) return denied(res, true);
     const t = found.turn;
     const esc = (x) => String(x || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     const body = String(t.answer || t.error || (t.status === "running" ? "(아직 실행 중입니다)" : "(답 없음)")).split(/\n{2,}/).map((p) => `<p>${esc(p)}</p>`).join("\n");
@@ -55,9 +62,9 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
     const name = C.normName(req.params.name);
     const g = hub.listNames().find((x) => x.name === name);
     if (!g) return res.status(404).json({ ok: false, message: `이 이름의 기록이 없습니다: ${name}` });
-    try { hub.authName(name, req.get("x-console-password") || ""); } catch (e) { return res.status(e.code || 403).json({ ok: false, locked: true, message: e.message }); }
+    if (!hub.canView(name, creds(req))) return denied(res);
     const limit = Math.max(0, Math.min(500, parseInt(req.query.limit, 10) || 50));
-    res.json({ ok: true, name: g, turns: hub.nameHistory(name, { limit, withEvents: req.query.events === "1" }) });
+    res.json({ ok: true, name: g, view: hub.issueView(name), turns: hub.nameHistory(name, { limit, withEvents: req.query.events === "1" }) });
   });
   app.get("/api/console/conversations", (req, res) => {
     const q = req.query.archived;
@@ -91,7 +98,7 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
     const c = hub.getConversation(req.params.id);
     if (c) hub.markViewed(c.id);
     if (!c) return res.status(404).json({ ok: false, message: `대화를 찾을 수 없습니다: ${req.params.id}` });
-    if (c.name) { try { hub.authName(c.name, req.get("x-console-password") || ""); } catch (e) { return res.status(403).json({ ok: false, locked: true, message: e.message }); } }
+    if (!hub.canView(c.name, creds(req))) return denied(res);
     const withEvents = req.query.events === "1";
     res.json({ ok: true, conversation: hub.summary(c), turns: c.turns.map((t) => hub.publicTurn(t, { withEvents })) });
   });
@@ -103,13 +110,14 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
       const w = waitSec(b.wait != null ? b.wait : req.query.wait);
       const turn = w ? await hub.waitTurn(r.turn.id, w * 1000) : hub.getTurn(r.turn.id).turn;
       if (wantsText(req)) return res.type("text/plain; charset=utf-8").send(C.turnAsText(turn));
-      res.json({ ok: true, name: r.conversation.name, conversation: r.conversation.id, turn: hub.publicTurn(turn) });
+      res.json({ ok: true, name: r.conversation.name, view: hub.issueView(r.conversation.name), conversation: r.conversation.id, turn: hub.publicTurn(turn) });
     } catch (e) { sendErr(res, e); }
   });
 
   app.get("/api/console/turns/:id", async (req, res) => {
     const found = hub.getTurn(req.params.id);
     if (!found) return res.status(404).json({ ok: false, message: `요청을 찾을 수 없습니다: ${req.params.id}` });
+    if (!hub.canView(found.conversation.name, creds(req))) return denied(res);
     const w = waitSec(req.query.wait);
     const turn = w ? await hub.waitTurn(req.params.id, w * 1000) : found.turn;
     if (wantsText(req)) return res.type("text/plain; charset=utf-8").send(C.turnAsText(turn));
@@ -119,6 +127,7 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
   app.get("/api/console/turns/:id/stream", (req, res) => {
     const found = hub.getTurn(req.params.id);
     if (!found) return res.status(404).json({ ok: false, message: `요청을 찾을 수 없습니다: ${req.params.id}` });
+    if (!hub.canView(found.conversation.name, creds(req))) return denied(res);
     res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive", "X-Accel-Buffering": "no" });
     res.flushHeaders?.();
     const write = (type, data) => { try { res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); } catch {} };
@@ -135,6 +144,8 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
   });
 
   app.post("/api/console/turns/:id/cancel", (req, res) => {
+    const found = hub.getTurn(req.params.id);
+    if (found && !hub.canView(found.conversation.name, creds(req))) return denied(res);
     try { res.json({ ok: true, turn: hub.cancel(req.params.id) }); } catch (e) { sendErr(res, e); }
   });
 }

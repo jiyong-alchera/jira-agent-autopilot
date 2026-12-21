@@ -721,7 +721,7 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | GET | `/api/console/turns/:id/stream` | 요청 하나의 실시간 진행(SSE) — `event`(도구 실행 등) · `answer` · `status` · `end`. 이미 끝난 요청이면 기록을 한 번에 보내고 닫는다 |
 | POST | `/api/console/turns/:id/cancel` | 실행 중인 요청 중단(그 요청의 엔진 프로세스 그룹에 SIGTERM, 5초 뒤 SIGKILL) |
 | GET | `/api/console/names` | 이름 갈래 목록(최근 순) — `{name, conversations, turns, updatedAt, status, statusLabel, running}`, 기본 이름 `defaultName` |
-| GET | `/api/console/names/:name` | 이름 하나의 기록 — 그 이름의 모든 요청·답(시간순). 잠긴 이름은 `X-Console-Password` 필수(틀리면 403 `locked:true`). `?limit=`(기본 50, 최대 500) · `?events=1` |
+| GET | `/api/console/names/:name` | 이름 하나의 기록 — 그 이름의 모든 요청·답(시간순)과 열람 토큰 `view`. `X-Console-Password`(또는 `X-Console-View`) 필수, 틀리면 403 `locked:true`. 요청 조회 · 스트림 · 답 페이지 · 대화 상세도 같은 확인 | `?limit=`(기본 50, 최대 500) · `?events=1` |
 | GET / POST | `/api/console/refs` · `/api/console/refs/sync` | 콘솔이 읽는 레포 참조 클론 목록(레포 · 기준 커밋 · 오류) / 지금 최신으로 맞추기 |
 | GET / POST | `/api/console/conversations` | 콘솔 대화 목록(기본은 보관 안 된 대화만, `?archived=1` 보관함만, `?archived=all` 전부. 항목에 `archived`·`archivedAt`) / 대화 만들기(body `{backend?, session?}` — 같은 Claude 세션이면 기존 대화를 돌려준다) |
 | POST | `/api/console/conversations/:id/archive` | (예전 방식) 대화 보관. 이름 기록은 보관하지 않으므로 400 |
@@ -1114,7 +1114,7 @@ tail -f loop-plan.log loop-build.log
 ```
 
 - **대화 이어 가기**: claude 는 첫 실행의 세션 ID 를 기억해 다음 요청에 `--resume` 한다. 이어 갈 수단이 없는 엔진(`command`)에는 최근 5개 문답을 프롬프트 앞에 붙인다.
-- **이름 갈래**: 콘솔 기록은 **이름** 단위로 묶는다. 화면 위쪽 「이름」 드롭다운에서 고르거나 「+ 새 이름」으로 만든다. 같은 이름으로 보내면 그 이름의 claude 세션을 `--resume` 으로 이어 써서 앞 대화를 기억한다. 이름 기록은 보관·자동 보관·삭제 대상이 아니며 계속 남는다. **비밀번호**: 이름 옆 「비밀번호」 칸 — 새 이름은 첫 요청 때 넣은 비밀번호로 잠기고(비우면 잠그지 않음), 그 뒤로는 이름과 비밀번호가 같아야 기록을 보고 이어 보낼 수 있다(대화 ID 로 보내도 확인). 비밀번호는 scrypt 해시만 `repos/.state/console/names.json`(권한 600)에 둔다. 잠기지 않은 기존 이름에 비밀번호를 넣어 보내면 그때 잠긴다. `muse` 는 비밀번호 없이 쓴다. 비밀번호를 잊으면 `names.json` 에서 그 이름 항목을 지우면 풀린다. 이름 없이 API·파일 브리지로 오는 요청은 기본 이름 `muse`(`CONSOLE_DEFAULT_NAME`)로 모인다 — Muse 는 이름 `muse` 갈래. 이름 없는 예전 대화는 서버가 불러올 때 `muse` 로 묶는다(2026-12-21, 99개).
+- **이름 갈래**: 콘솔 기록은 **이름** 단위로 묶는다. 화면 위쪽 「이름」 드롭다운에서 고르거나 「+ 새 이름」으로 만든다. 같은 이름으로 보내면 그 이름의 claude 세션을 `--resume` 으로 이어 써서 앞 대화를 기억한다. 이름 기록은 보관·자동 보관·삭제 대상이 아니며 계속 남는다. **비밀번호**: 이름 옆 「비밀번호」 칸 — 새 이름은 첫 요청 때 넣은 비밀번호로 잠긴다(**비밀번호 필수**). 그 뒤로는 이름과 비밀번호가 맞아야 그 이름의 기록·요청·답을 보고 이어 보낼 수 있다 — 이름 기록(`names/:name`) · 대화 상세 · 요청 조회 · 실시간 스트림 · 답 페이지 · 중단 · 대화 ID 로 보내기 모두 확인한다. 비밀번호를 확인하면 12시간짜리 열람 토큰(`view`, 메모리)을 돌려주고, 헤더 `X-Console-View` 나 `?v=`(스트림 · 답 페이지 링크용)로 쓸 수 있다. 다른 이름 목록에는 이름 · 요청 수만 보인다. 비밀번호는 scrypt 해시만 `repos/.state/console/names.json`(권한 600)에 둔다. 잠기지 않은 기존 이름은 비밀번호를 넣어 보내야 잠기고, 그전에는 기록을 볼 수 없다. `muse` 도 비밀번호가 필요하다(파일 브리지는 `password` 필드). 비밀번호를 잊으면 `names.json` 에서 그 이름 항목을 지우면 풀린다. 이름 없이 API·파일 브리지로 오는 요청은 기본 이름 `muse`(`CONSOLE_DEFAULT_NAME`)로 모인다 — Muse 는 이름 `muse` 갈래. 이름 없는 예전 대화는 서버가 불러올 때 `muse` 로 묶는다(2026-12-21, 99개).
 - **레포 코드 참조**: 활성 프로젝트에 등록된 레포마다 기본 브랜치 최신 커밋만 받은 얕은 클론을 `repos/.ref/<레포>` 에 두고(서버 시작 30초 뒤, 이후 10분마다 `fetch --depth 1` + `reset`), 콘솔 claude 에 `--add-dir` 로 붙인다. 지시문에 레포·경로·기준 커밋과 「읽기 전용, 고칠 일은 카드로」를 붙인다(`dashboard/console-refs.js`). GitHub 토큰은 프로젝트 자격 증명을 git 자격 증명 도우미 환경 변수로만 넘긴다(원격 주소·인자에 남기지 않음). 카드 작업 폴더와 따로라 러너에 영향이 없다.
 - Claude 로컬 세션 이어받기(드롭다운의 「Claude 로컬 세션」)는 화면에서 뺐다. API(`/api/console/sessions`, `session`)는 예전 방식으로 남아 있다.
 - **새 엔진 붙이기**: `console.js` 에 `make<이름>Adapter()` 를 만들어 `console-routes.js` 의 `adapters` 에 넣는다. 단순 CLI 는 코드 없이 `CONSOLE_COMMAND="codex exec {prompt}"` 처럼 설정만으로 `command` 엔진이 된다.
