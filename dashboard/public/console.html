@@ -64,13 +64,15 @@
   <header>
     <label for="console-session">이름</label>
     <select id="console-session" class="grow" aria-label="이름 선택"></select>
+    <label for="console-password">비밀번호</label>
+    <input id="console-password" type="password" autocomplete="off" maxlength="200" placeholder="이름의 비밀번호" aria-label="비밀번호" style="width:150px">
     <label for="console-backend">엔진</label>
     <select id="console-backend" aria-label="엔진 선택"></select>
     <input id="console-new-name" type="text" maxlength="40" placeholder="새 이름" aria-label="새 이름" style="width:150px">
     <button id="console-new" type="button">+ 새 이름</button>
   </header>
 
-  <div class="hint">지금 이름: <strong id="console-current">불러오는 중…</strong> — 같은 이름으로 보내면 같은 세션을 이어 써서 앞 대화를 기억합니다. 기록은 계속 남습니다.</div>
+  <div class="hint">지금 이름: <strong id="console-current">불러오는 중…</strong> — 이름과 비밀번호가 같으면 같은 세션을 이어 써서 앞 대화를 기억합니다. 새 이름은 첫 요청 때 입력한 비밀번호로 잠깁니다(비우면 잠그지 않음). 기록은 계속 남습니다.</div>
   <div class="hint" id="console-refs"></div>
 
   <section class="card" aria-label="명령 입력">
@@ -118,9 +120,12 @@
   const token = localStorage.getItem("consoleToken") || "";
   const withTok = (u) => token ? u + (u.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token) : u;
   const api = async (method, url, body) => {
-    const r = await fetch(withTok(url), { method, headers: { "Content-Type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const headers = { "Content-Type": "application/json" };
+    const pw = $("console-password").value;
+    if (pw) headers["X-Console-Password"] = pw;
+    const r = await fetch(withTok(url), { method, headers, body: body ? JSON.stringify(body) : undefined });
     const j = await r.json().catch(() => ({ ok: false, message: `응답을 읽지 못했습니다(${r.status})` }));
-    if (!r.ok || j.ok === false) throw new Error(j.message || `요청 실패(${r.status})`);
+    if (!r.ok || j.ok === false) throw Object.assign(new Error(j.message || `요청 실패(${r.status})`), { locked: !!j.locked });
     return j;
   };
   const fmtTime = (iso) => iso ? new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "-";
@@ -227,12 +232,15 @@
   // 이름 갈래 열기 — 그 이름의 최근 요청 · 답을 불러온다. 기록이 없는 새 이름이면 빈 화면.
   async function openName(name, { keepLog = false } = {}) {
     state.name = name; setUrl(name);
-    let j = null;
-    try { j = await api("GET", `/api/console/names/${encodeURIComponent(name)}?limit=50&events=1`); } catch { j = null; }
+    let j = null, locked = false;
+    try { j = await api("GET", `/api/console/names/${encodeURIComponent(name)}?limit=50&events=1`); }
+    catch (e) { j = null; locked = !!e.locked; }
+    state.locked = locked;
     state.group = j ? j.name : null;
     state.turns = j ? (j.turns || []) : [];
     const last = state.turns[state.turns.length - 1] || null;
     renderTurn(last);
+    if (locked) setAnswer("(이 이름은 비밀번호로 잠겨 있습니다 — 비밀번호를 입력하면 기록이 보이고 이어서 보낼 수 있습니다)", null);
     if (!keepLog || !last || last.status !== "running") renderLog(last ? last.events : []);
     renderHistory();
     if (last && last.status === "running" && !state.es) follow(last.id);
@@ -250,7 +258,7 @@
     const add = (value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; sel.appendChild(o); return o; };
     const list = state.names.slice();
     if (state.name && !list.some((g) => g.name === state.name)) list.unshift({ name: state.name, turns: 0, updatedAt: "", statusLabel: "새 이름" });
-    for (const g of list) add(g.name, `${g.name} · 요청 ${g.turns}개${g.updatedAt ? ` · ${fmtTime(g.updatedAt)}` : ""} · ${g.statusLabel}`);
+    for (const g of list) add(g.name, `${g.locked ? "🔒 " : ""}${g.name} · 요청 ${g.turns}개${g.updatedAt ? ` · ${fmtTime(g.updatedAt)}` : ""} · ${g.statusLabel}`);
     sel.value = state.name;
     const cur = list.find((g) => g.name === state.name);
     $("console-current").textContent = cur ? `${cur.name} · ${cur.statusLabel} · 요청 ${cur.turns}개` : "(이름을 고르거나 새 이름을 만드세요)";
@@ -279,6 +287,7 @@
     try {
       if (!state.name) throw new Error("이름을 먼저 고르거나 만드세요");
       const body = { text, name: state.name };
+      if ($("console-password").value) body.password = $("console-password").value;
       if (!state.group) body.backend = $("console-backend").value || "claude";
       const j = await api("POST", "/api/console/send", body);
       $("console-input").value = "";
@@ -303,12 +312,16 @@
     const v = $("console-new-name").value.replace(/\s+/g, " ").trim().slice(0, 40);
     if (!v) { $("console-new-name").focus(); return; }
     $("console-new-name").value = "";
+    $("console-password").value = "";
     if (state.es) { state.es.close(); state.es = null; }
     openName(v).then(() => $("console-input").focus()).catch((e) => alertBox(e.message));
   };
   $("console-new").addEventListener("click", newName);
   $("console-new-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); newName(); } });
+  $("console-password").addEventListener("keydown", (e) => { if (e.key === "Enter" && state.name) { e.preventDefault(); openName(state.name).catch((err) => alertBox(err.message)); } });
+  $("console-password").addEventListener("change", () => { if (state.name && state.locked) openName(state.name).catch(() => {}); });
   $("console-session").addEventListener("change", (e) => {
+    $("console-password").value = "";
     if (state.es) { state.es.close(); state.es = null; }
     openName(e.target.value).catch((err) => alertBox(err.message));
   });

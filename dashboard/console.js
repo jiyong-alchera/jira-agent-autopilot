@@ -212,6 +212,17 @@ function normName(n) {
   return v;
 }
 
+// 이름 비밀번호 — 이름마다 scrypt 해시만 저장(names.json). 비밀번호가 없는 이름은 누구나 쓴다(Muse 의 muse 등).
+function hashPassword(pw, salt = crypto.randomBytes(16).toString("hex")) {
+  return { salt, hash: crypto.scryptSync(String(pw), salt, 32).toString("hex") };
+}
+function checkPassword(pw, rec) {
+  if (!rec || !rec.hash) return true;
+  const got = crypto.scryptSync(String(pw || ""), rec.salt, 32);
+  const want = Buffer.from(rec.hash, "hex");
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+
 class ConsoleHub {
   constructor({ stateDir, adapters = [], spawnFn = spawn, guide = "", defaultCwd = process.cwd(), env = process.env, now = () => Date.now(), sessionLookup = null, refs = null } = {}) {
     this.refs = refs;            // () → {dirs:[], guide:""} — 콘솔 에이전트가 읽을 레포 참조 클론
@@ -224,6 +235,7 @@ class ConsoleHub {
     this.now = now;
     this.sessionLookup = sessionLookup; // (sessionId) → {cwd,title}|null — 로컬 세션 이어받기용
     this.convs = new Map();
+    this.nameLocks = {};          // name → {salt, hash}
     this.turnIndex = new Map();  // turnId → convId
     this.live = new Map();       // turnId → {child, listeners:Set}
     this.viewedAt = new Map();   // convId → ms. 최근에 누가 열어 본 대화는 자동 보관에서 뺀다(메모리에만)
@@ -250,7 +262,7 @@ class ConsoleHub {
       if (String(c.updatedAt) > g.updatedAt) { g.updatedAt = c.updatedAt; const last = (c.turns || [])[c.turns.length - 1]; g.status = last ? last.status : "idle"; g.latest = c.id; }
       by.set(c.name, g);
     }
-    return [...by.values()].map((g) => ({ ...g, status: g.running ? "running" : g.status, statusLabel: STATUS_LABEL[g.running ? "running" : g.status] }))
+    return [...by.values()].map((g) => ({ ...g, locked: this.isLocked(g.name), status: g.running ? "running" : g.status, statusLabel: STATUS_LABEL[g.running ? "running" : g.status] }))
       .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   }
 
@@ -262,12 +274,32 @@ class ConsoleHub {
     return limit > 0 ? turns.slice(-limit) : turns;
   }
 
+  _namesFile() { return this.stateDir ? path.join(this.stateDir, "names.json") : ""; }
+  _saveLocks() {
+    const f = this._namesFile(); if (!f) return;
+    try { fs.mkdirSync(this.stateDir, { recursive: true }); fs.writeFileSync(`${f}.tmp`, JSON.stringify(this.nameLocks, null, 1), { mode: 0o600 }); fs.renameSync(`${f}.tmp`, f); } catch {}
+  }
+  isLocked(name) { return !!(this.nameLocks[name] && this.nameLocks[name].hash); }
+
+  // 이름 + 비밀번호 확인. 기록이 없는 새 이름이면 이번 비밀번호로 잠근다(비우면 잠그지 않음).
+  // 기록이 있는데 잠기지 않은 이름에 비밀번호를 주면 그 비밀번호로 잠근다 — 그 뒤로는 같은 비밀번호여야 한다.
+  authName(name, password = "", { claim = false } = {}) {
+    const rec = this.nameLocks[name];
+    if (rec && rec.hash) {
+      if (!checkPassword(password, rec)) throw Object.assign(new Error("이름과 비밀번호가 맞지 않습니다"), { code: 403 });
+      return true;
+    }
+    if (claim && password) { this.nameLocks[name] = hashPassword(password); this._saveLocks(); }
+    return true;
+  }
+
   _load() {
     try { fs.mkdirSync(this.stateDir, { recursive: true }); } catch {}
     let names = [];
     try { names = fs.readdirSync(this.stateDir); } catch {}
+    try { this.nameLocks = JSON.parse(fs.readFileSync(this._namesFile(), "utf8")) || {}; } catch { this.nameLocks = {}; }
     for (const n of names) {
-      if (!n.endsWith(".json")) continue;
+      if (!n.endsWith(".json") || n === "names.json") continue;
       try {
         const c = JSON.parse(fs.readFileSync(path.join(this.stateDir, n), "utf8"));
         let dirty = false;
@@ -405,14 +437,16 @@ class ConsoleHub {
     return `[앞선 대화]\n${hist}\n\n[이번 요청]\n${text}`;
   }
 
-  send({ conversationId = "", backend = "", sessionId = "", cwd = "", text = "", name = "" } = {}) {
+  send({ conversationId = "", backend = "", sessionId = "", cwd = "", text = "", name = "", password = "" } = {}) {
     text = String(text || "").trim();
     if (!text) throw Object.assign(new Error("보낼 내용이 비어 있습니다"), { code: 400 });
     let c = conversationId ? this.convs.get(conversationId) : null;
     if (conversationId && !c) throw Object.assign(new Error(`대화를 찾을 수 없습니다: ${conversationId}`), { code: 404 });
+    if (c && c.name) this.authName(c.name, password);
     // 대화 ID 가 없으면 이름 갈래로 — 그 이름의 최근 대화(세션)를 이어 쓰고, 처음이면 만든다.
     if (!c && !sessionId) {
       const nm = normName(name) || this.defaultName();
+      this.authName(nm, password, { claim: true });
       c = this.latestByName(nm);
       if (c && backend && c.backend !== backend) c = null;
       if (!c) c = this.createConversation({ backend: backend || "claude", cwd, name: nm, title: nm });
@@ -565,6 +599,7 @@ const UI_CONTRACT = {
   query: { name: "이름 — 그 이름 갈래를 연다", token: "콘솔 토큰(설정된 경우)" },
   elements: {
     "#console-session": "이름 선택 목록(이름 · 요청 수 · 마지막 활동 시각). 같은 이름은 같은 세션을 이어 쓴다",
+    "#console-password": "「비밀번호」 글상자 — 이름과 비밀번호가 같아야 같은 세션. 새 이름은 첫 요청 때 이 비밀번호로 잠긴다(비우면 잠그지 않음). muse 는 비밀번호 없음",
     "#console-new-name": "「새 이름」 글상자 — 이름을 쓰고 「+ 새 이름」을 누르면 그 이름 갈래가 열린다(첫 요청을 보내면 목록에 기록)",
     "#console-new": "「+ 새 이름」 버튼",
     "#console-input": "「명령 입력」 글상자",
@@ -596,9 +631,9 @@ function manifest({ baseUrl = "", version = "1", backends = [], authRequired = f
     backends,
     ui: UI_CONTRACT,
     http: {
-      send: { method: "POST", path: "/api/console/send", body: { text: "보낼 명령(필수)", name: "이름 갈래 — 같은 이름이면 같은 세션을 이어 쓴다(없으면 기본 이름 muse)", backend: "엔진 ID(기본 claude)", wait: "끝날 때까지 기다릴 최대 초(0~600, 기본 0)", conversation: "(예전 방식) 이어 갈 대화 ID" }, returns: "{ok, name, conversation, turn}. ?format=text 면 답 텍스트만" },
+      send: { method: "POST", path: "/api/console/send", body: { text: "보낼 명령(필수)", name: "이름 갈래 — 같은 이름이면 같은 세션을 이어 쓴다(없으면 기본 이름 muse)", password: "이름의 비밀번호(잠긴 이름이면 필수, 새 이름이면 이것으로 잠금). 헤더 X-Console-Password 로도", backend: "엔진 ID(기본 claude)", wait: "끝날 때까지 기다릴 최대 초(0~600, 기본 0)", conversation: "(예전 방식) 이어 갈 대화 ID" }, returns: "{ok, name, conversation, turn}. ?format=text 면 답 텍스트만" },
       names: { method: "GET", path: "/api/console/names", returns: "{ok, defaultName, names:[{name, conversations, turns, updatedAt, status, statusLabel, running}]}" },
-      nameHistory: { method: "GET", path: "/api/console/names/:name", query: { limit: "최근 요청 수(기본 50, 최대 500)", events: "1 이면 실행 과정 포함" }, returns: "{ok, name, turns:[…시간순]}" },
+      nameHistory: { method: "GET", path: "/api/console/names/:name", headers: { "X-Console-Password": "잠긴 이름이면 필수(틀리면 403)" }, query: { limit: "최근 요청 수(기본 50, 최대 500)", events: "1 이면 실행 과정 포함" }, returns: "{ok, name, turns:[…시간순]}" },
       turn: { method: "GET", path: "/api/console/turns/:id", query: { wait: "기다릴 최대 초", format: "text 면 답 텍스트만", events: "1 이면 실행 과정 포함" } },
       stream: { method: "GET", path: "/api/console/turns/:id/stream", returns: "SSE — event: event|answer|status|end" },
       cancel: { method: "POST", path: "/api/console/turns/:id/cancel" },

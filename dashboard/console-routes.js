@@ -3,7 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const C = require("./console");
 
-const MANIFEST_VERSION = "2.0";
+const MANIFEST_VERSION = "2.1";
 const WAIT_MAX_S = 600;
 
 function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, baseUrl = "" }) {
@@ -55,6 +55,7 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
     const name = C.normName(req.params.name);
     const g = hub.listNames().find((x) => x.name === name);
     if (!g) return res.status(404).json({ ok: false, message: `이 이름의 기록이 없습니다: ${name}` });
+    try { hub.authName(name, req.get("x-console-password") || ""); } catch (e) { return res.status(e.code || 403).json({ ok: false, locked: true, message: e.message }); }
     const limit = Math.max(0, Math.min(500, parseInt(req.query.limit, 10) || 50));
     res.json({ ok: true, name: g, turns: hub.nameHistory(name, { limit, withEvents: req.query.events === "1" }) });
   });
@@ -90,6 +91,7 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
     const c = hub.getConversation(req.params.id);
     if (c) hub.markViewed(c.id);
     if (!c) return res.status(404).json({ ok: false, message: `대화를 찾을 수 없습니다: ${req.params.id}` });
+    if (c.name) { try { hub.authName(c.name, req.get("x-console-password") || ""); } catch (e) { return res.status(403).json({ ok: false, locked: true, message: e.message }); } }
     const withEvents = req.query.events === "1";
     res.json({ ok: true, conversation: hub.summary(c), turns: c.turns.map((t) => hub.publicTurn(t, { withEvents })) });
   });
@@ -97,7 +99,7 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
   app.post("/api/console/send", async (req, res) => {
     try {
       const b = req.body || {};
-      const r = hub.send({ name: b.name || req.query.name || "", conversationId: b.conversation || b.conversationId || "", backend: b.backend || "", sessionId: b.session || b.sessionId || "", cwd: b.cwd || "", text: b.text });
+      const r = hub.send({ name: b.name || req.query.name || "", password: b.password || req.get("x-console-password") || "", conversationId: b.conversation || b.conversationId || "", backend: b.backend || "", sessionId: b.session || b.sessionId || "", cwd: b.cwd || "", text: b.text });
       const w = waitSec(b.wait != null ? b.wait : req.query.wait);
       const turn = w ? await hub.waitTurn(r.turn.id, w * 1000) : hub.getTurn(r.turn.id).turn;
       if (wantsText(req)) return res.type("text/plain; charset=utf-8").send(C.turnAsText(turn));

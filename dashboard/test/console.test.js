@@ -276,3 +276,25 @@ test("claude 어댑터: 레포 참조 폴더를 --add-dir 로, 참조 안내를 
   assert.match(args[args.indexOf("--append-system-prompt") + 1], /^G\n\n\[레포 코드 참조\]$/);
   await spawnFn.calls[0].close(0);
 });
+
+test("hub: 이름 + 비밀번호 — 새 이름은 첫 비밀번호로 잠기고, 다르면 거절, 같으면 같은 세션", async () => {
+  const spawnFn = fakeSpawn();
+  const stateDir = tmp("cpw-");
+  const hub = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, defaultCwd: stateDir, env: ENV });
+  const a = hub.send({ name: "개인", password: "p1", text: "첫" });
+  await spawnFn.calls[0].close(0);
+  assert.throws(() => hub.send({ name: "개인", password: "틀림", text: "x" }), (e) => e.code === 403);
+  assert.throws(() => hub.send({ name: "개인", text: "x" }), (e) => e.code === 403);
+  assert.throws(() => hub.send({ conversationId: a.conversation.id, text: "x" }), (e) => e.code === 403, "대화 ID 로 우회 불가");
+  const b = hub.send({ name: "개인", password: "p1", text: "둘" });
+  assert.strictEqual(b.conversation.id, a.conversation.id);
+  await spawnFn.calls[1].close(0);
+  assert.ok(hub.listNames().find((g) => g.name === "개인").locked);
+  const raw = fs.readFileSync(path.join(stateDir, "names.json"), "utf8");
+  assert.ok(!raw.includes("p1"), "평문 비밀번호를 저장하지 않는다");
+  // 다시 불러와도 잠금 유지, 비밀번호 없는 이름(muse)은 그대로 열림
+  const hub2 = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn: fakeSpawn(), defaultCwd: stateDir, env: ENV });
+  assert.throws(() => hub2.authName("개인", "no"), (e) => e.code === 403);
+  assert.ok(hub2.authName("개인", "p1"));
+  assert.ok(hub2.authName("muse", ""));
+});
