@@ -599,6 +599,7 @@ if [[ "${PHASE}" != "plan" && -n "${DASHBOARD_URL:-}" ]] && command -v curl >/de
 [실행 장비 — 이 에이전트는 '${_dev_name}'(${_dev_os} · ${_dev_caps})에서 돌고 있습니다] 코드 수정 · 빌드 · 테스트 · git(커밋 · push) · gh(PR)를 모두 이 기기에서 직접 하세요. remote-run 은 쓰지 않습니다.${_dev_shell}
   - 작업 폴더는 위에 적힌 경로 그대로입니다(메인 디바이스가 이 기기로 동기화해 두었고, 끝나면 결과를 되가져갑니다). 그 밖의 경로에 결과를 두지 마세요.
   - GitHub 은 환경 변수 GH_TOKEN 으로 인증됩니다(https push · gh 모두). 기기의 git 설정 · 자격 증명을 바꾸지 마세요.
+  - GitHub · Jira 인증은 메인 디바이스가 실행할 때마다 환경 변수로 넘깁니다. 그래도 GH_TOKEN 이 비어 push · PR 이 안 되면 '사람 작업 대기'로 두지 말고 커밋을 남긴 채 실패로 끝내세요 — 러너가 다시 돌리며 메인에서 새로 받습니다.
   - Atlassian MCP 도구가 없으면 Jira 는 REST 로 하세요: JIRA_SITE · ATLASSIAN_EMAIL · ATLASSIAN_TOKEN 환경 변수로 curl(Basic 인증).
   - PR 본문 검증 절에 '실행 장비: ${_dev_name} (${_dev_os}) — 에이전트 실행' 과 돌린 명령 · 결과를 남기세요."
     fi

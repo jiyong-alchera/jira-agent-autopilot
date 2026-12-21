@@ -59,6 +59,10 @@ async function main() {
   if (!d) { say(`기기 ${o.device} 를 찾을 수 없습니다`); process.exit(PRE_FAIL); }
   const token = readSecrets(STATE).claudeToken;
   if (!token) { say("기기용 Claude 토큰이 등록되지 않았습니다"); process.exit(PRE_FAIL); }
+  // 기기 작업이 쓰는 인증은 실행할 때마다 메인에서 모아 넘긴다. 필수 항목이 메인에도 없으면 기기에서 돌리지 않는다
+  // (기기 에이전트가 빈 토큰으로 끝까지 일하고 '사람 작업 대기'로 멈추던 AML-830 · 832 · 833) — 98 로 끝내 메인에서 다시 돈다.
+  const auth = deviceAuth();
+  if (auth.missing.length) { say(`메인에 필수 인증 정보가 없어 기기에서 돌리지 않습니다: ${auth.missing.join(", ")}`); process.exit(PRE_FAIL); }
   const ssh = sshArgs(d, path.join(STATE, "known_hosts"));
   const sshCmd = ["ssh", ...ssh.slice(0, -1)].map(shq).join(" ");
   const target = ssh[ssh.length - 1];
@@ -84,19 +88,13 @@ async function main() {
   } catch (e) { say(`동기화 실패: ${e.message}`); process.exit(PRE_FAIL); }
   say(`${d.name}(${d.host}) ${rbase} 로 동기화 ${dirs.length}개 폴더 · ${Math.round((Date.now() - t0) / 100) / 10}초 — 기기에서 claude 실행`);
 
-  // 메인이 환경 변수 없이 gh 키체인 로그인만 쓰면 기기에 빈 토큰이 넘어가 push · PR 이 막힌다 — 그때는 gh 의 활성 계정 토큰을 쓴다.
-  const ghToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || ghAuthToken();
   const env = {
     CLAUDE_CODE_OAUTH_TOKEN: token,
-    GH_TOKEN: ghToken, GITHUB_TOKEN: ghToken,
-    ATLASSIAN_EMAIL: process.env.ATLASSIAN_EMAIL || "", ATLASSIAN_TOKEN: process.env.ATLASSIAN_TOKEN || "",
-    JIRA_SITE: process.env.JIRA_SITE || "", JIRA_CLOUD_ID: process.env.JIRA_CLOUD_ID || "",
+    ...auth.env,
     CLAUDE_CODE_ARTIFACT: process.env.CLAUDE_CODE_ARTIFACT || "0",
-    // 기기에서 HTTPS 푸시 — 메인 디바이스 GitHub 토큰을 자격 증명 도우미로 쓴다(기기 git 설정은 바꾸지 않음).
-    GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "credential.https://github.com.helper", GIT_CONFIG_VALUE_0: "",
-    GIT_CONFIG_KEY_1: "credential.https://github.com.helper", GIT_CONFIG_VALUE_1: "!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f",
     AW_KEY: o.key, AW_ON_DEVICE: "1",
   };
+  say(`인증 전달: ${auth.sent.join(", ")}${auth.skipped.length ? ` · 메인에 없어 넘기지 않음: ${auth.skipped.join(", ")}` : ""}`);
   const mark = `AW_PROMPT_${crypto.randomBytes(6).toString("hex")}`;
   const local = o.base.replace(/\/$/, "");
   const remotePrompt = prompt.split(local).join(rbase);
@@ -133,9 +131,37 @@ async function main() {
   process.exit(code);
 }
 
+// 기기에 넘길 인증 — 이름만 보고(값은 어디에도 남기지 않음) 빈 값은 export 하지 않는다. 빈 값을 export 하면
+// 기기 env.sh 가 잡아 둔 값까지 덮어 써 인증이 사라진다.
+// GitHub: 러너 환경 GH_TOKEN · GITHUB_TOKEN → 없으면 메인 gh 로그인(활성 계정). https push 는 자격 증명 도우미 환경 변수로.
+// Atlassian: 대시보드가 러너에 넣어 준 ATLASSIAN_EMAIL · ATLASSIAN_TOKEN · JIRA_SITE · JIRA_CLOUD_ID.
+// ANTHROPIC_API_KEY 는 넘기지 않는다 — 기기 claude 가 OAuth 토큰 대신 API 키 과금으로 돈다.
+const DEVICE_AUTH_REQUIRED = ["GH_TOKEN"];
+const DEVICE_AUTH_PASS = ["ATLASSIAN_EMAIL", "ATLASSIAN_TOKEN", "JIRA_SITE", "JIRA_CLOUD_ID"];
+function deviceAuth(penv = process.env, ghToken = ghAuthToken) {
+  const env = {};
+  const gh = penv.GH_TOKEN || penv.GITHUB_TOKEN || ghToken();
+  if (gh) {
+    Object.assign(env, {
+      GH_TOKEN: gh, GITHUB_TOKEN: gh,
+      GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "credential.https://github.com.helper", GIT_CONFIG_VALUE_0: "",
+      GIT_CONFIG_KEY_1: "credential.https://github.com.helper", GIT_CONFIG_VALUE_1: "!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f",
+    });
+  }
+  for (const k of DEVICE_AUTH_PASS) if (penv[k]) env[k] = penv[k];
+  const names = ["GH_TOKEN", "GITHUB_TOKEN", ...DEVICE_AUTH_PASS];
+  return {
+    env,
+    sent: names.filter((k) => env[k]),
+    skipped: names.filter((k) => !env[k] && !DEVICE_AUTH_REQUIRED.includes(k) && k !== "GITHUB_TOKEN"),
+    missing: DEVICE_AUTH_REQUIRED.filter((k) => !env[k]),
+  };
+}
+
 function ghAuthToken() {
   const r = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { encoding: "utf8", timeout: 15000 });
   return r.status === 0 ? (r.stdout || "").trim() : "";
 }
 
-main().catch((e) => { say(e.message); process.exit(PRE_FAIL); });
+if (require.main === module) main().catch((e) => { say(e.message); process.exit(PRE_FAIL); });
+module.exports = { deviceAuth };
