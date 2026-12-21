@@ -2515,7 +2515,7 @@ const consoleRoutes = require("./console-routes");
 // 콘솔이 읽을 레포 참조 클론(활성 프로젝트 레포, 읽기 전용) — repos/.ref/<repo>, 10분마다 최신으로
 const consoleRefs = require("./console-refs").createRefs({
   baseDir: path.join(SCRIPTS_DIR, "repos", ".ref"),
-  listRepos: () => listProjects().filter(projectEnabled).flatMap((p) => {
+  listRepos: () => listProjects().filter(lib.projectEnabled).flatMap((p) => {
     const cred = getProjectCreds(p.id) || {};
     return (p.repos || []).filter((r) => r && r.url).map((r) => ({ project: p.id, name: r.name, url: r.url, branch: r.baseBranch || "", token: cred.githubToken || "" }));
   }),
