@@ -2036,7 +2036,7 @@ function SentryOverview({ onOpen, flash }) {
   const nFail = list.reduce((a, p) => a + p.rows.filter((r) => r.stage === "failed").length, 0);
   const jira = (p, key) => (p.jiraSite && key ? `https://${p.jiraSite}/browse/${key}` : "");
   return (
-    <Section title={`🛡 Sentry 자동 처리 · 처리 중 ${nOpen}건${nFail ? ` · 중단 ${nFail}건` : ""}`} collapsible
+    <Section title={`🛡 Sentry 자동 처리 · 처리 중 ${nOpen}건${nFail ? ` · 중단 ${nFail}건` : ""}`} collapsible defaultOpen
       right={<span className="text-xs text-slate-500">10초 자동 갱신 · 카드 행을 누르면 아래 연속 개발 패널에서 열림</span>}>
       {data === null ? <p className="text-slate-500 text-sm">불러오는 중…</p>
         : list.length === 0 ? <p className="text-slate-500 text-sm">sentry 설정이 있는 프로젝트가 없습니다(projects.json 의 sentry 항목, DOCUMENTATION 4.3e).</p>
@@ -2668,9 +2668,16 @@ function App() {
     if (r.ok) { applyHistory(r.entries || []); histStamp.current = stamp; }
   };
   const loadActive = async () => { const r = await api.get("/api/active"); if (r.ok) { setActive(r.issues || []); setActiveErr((r.errors || []).length ? `일부 프로젝트 조회 실패: ${r.errors.map((e) => e.project).join(", ")}` : ""); } else setActiveErr(r.message || "조회 실패"); };
-  const jumpToCard = (projectId, key) => { jumpNonce.current += 1; setJumpTo({ projectId, key, nonce: jumpNonce.current }); };
+  // 화면 분리 — 홈 · 루프 제어 · Sentry · 프로젝트 · 활성화된 작업. 숨긴 화면도 마운트를 유지해 상태 · 갱신 · 점프가 그대로 동작한다.
+  const VIEWS = ["home", "loops", "sentry", "projects", "active", "history", "logs"];
+  const viewOf = () => { const v = (location.hash || "").slice(1); return VIEWS.includes(v) ? v : "home"; };
+  const [view, setViewState] = useState(viewOf);
+  useEffect(() => { const f = () => setViewState(viewOf()); window.addEventListener("hashchange", f); return () => window.removeEventListener("hashchange", f); }, []);
+  const setView = (v) => { if (location.hash.slice(1) !== v) location.hash = v; setViewState(v); window.scrollTo(0, 0); };
+  const show = (v) => (view === v ? "" : "hidden");
+  const jumpToCard = (projectId, key) => { setView("projects"); jumpNonce.current += 1; setJumpTo({ projectId, key, nonce: jumpNonce.current }); };
   const [epicJump, setEpicJump] = useState(null);  // 에픽 개요 → 연속 개발 패널 { projectId, key, card, nonce }
-  const openEpic = (projectId, key, card) => { jumpNonce.current += 1; setEpicJump({ projectId, key, card: card || "", nonce: jumpNonce.current }); };
+  const openEpic = (projectId, key, card) => { setView("home"); jumpNonce.current += 1; setEpicJump({ projectId, key, card: card || "", nonce: jumpNonce.current }); };
   const toggleHist = async (rowId, key, project) => {
     if (histExpanded === rowId) { setHistExpanded(""); setHistDetail(null); return; }
     setHistExpanded(rowId); setHistDetail({ key, loading: true, detail: null });
@@ -2717,19 +2724,31 @@ function App() {
         Jira → Claude 자동화 대시보드
         <button onClick={() => setInfoOpen(true)} title="설치 요소·리소스 안내"
           className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-700 hover:bg-indigo-600 text-slate-200 text-sm font-bold transition">i</button>
-        <a href="/console" target="_blank" rel="noopener" title="대화로 오토파일럿 제어"
-          className="ml-2 text-sm font-semibold px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white">콘솔</a>
-        <a href="/devices" title="SSH 로 빌드·테스트를 맡길 사내 기기"
-          className="ml-1 text-sm font-semibold px-3 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">실행 장비</a>
       </h1>
+      <nav className="flex flex-wrap items-center gap-1.5 mb-2">
+        {[["home", "홈"], ["loops", "루프 제어"], ["sentry", "Sentry 자동 처리"], ["projects", `프로젝트 ${projects.length}`], ["active", `활성화된 작업 ${active.length}`], ["history", "처리 이력"], ["logs", "실시간 로그"]].map(([v, label]) => (
+          <button key={v} onClick={() => setView(v)} aria-current={view === v ? "page" : undefined}
+            className={`text-sm font-semibold px-3 py-1 rounded-lg transition ${view === v ? "bg-indigo-600 text-white" : "bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"}`}>{label}</button>
+        ))}
+        <span className="w-px h-5 bg-slate-700 mx-1" />
+        <a href="/console" target="_blank" rel="noopener" title="대화로 오토파일럿 제어"
+          className="text-sm font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">콘솔 ↗</a>
+        <a href="/devices" title="SSH 로 빌드·테스트를 맡길 사내 기기"
+          className="text-sm font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">실행 장비</a>
+      </nav>
       <p className="text-slate-400 text-sm mb-6">여러 프로젝트를 동시에 운용합니다. 루프는 한 주기마다 모든 프로젝트를 순회합니다.</p>
       {toast && <div className="fixed top-4 right-4 bg-indigo-600 px-4 py-2 rounded-lg text-sm shadow-lg z-50">{toast}</div>}
       {infoOpen && <InfoModal onClose={() => setInfoOpen(false)} />}
 
-      {/* 오토파일럿 부하 (전역) — 최상단 */}
+      {/* 홈 — 부하 · 진행 중인 에픽 · 연속 개발 · 처리 이력 · 실시간 로그 */}
+      <div className={show("home")}>
       <LoadMonitor flash={flash} />
+      {projects.length > 0 && <EpicRunsOverview onOpen={openEpic} jiraUrlFor={jiraUrlFor} />}
+      {projects.length > 0 && <EpicPanel projects={projects} flash={flash} jump={epicJump} />}
+      </div>
 
       {/* 루프 제어 (전역) */}
+      <div className={show("loops")}>
       <Section title="루프 제어 (전 프로젝트 공통)" collapsible defaultOpen right={<div className="flex gap-2"><Btn color="green" onClick={syncMerged}>병합 동기화</Btn><Btn color="slate" onClick={loadProjects}>새로고침</Btn></div>}>
         <div className="grid grid-cols-3 gap-4">
           {["plan", "build", "review"].map((type) => {
@@ -2750,18 +2769,23 @@ function App() {
         <p className="text-xs text-slate-500 mt-3">한 사이클마다 등록된 모든 프로젝트를 순회합니다(프로젝트별 동시 상한 적용). <b>review</b> 루프는 자동화가 올린 build PR 을 점검해, 문제없으면 승인 마커 코멘트를 남기고 이후 스킵합니다.</p>
       </Section>
 
-      {/* 진행 중인 에픽 개요 + 연속 개발 (전역) */}
-      {projects.length > 0 && <EpicRunsOverview onOpen={openEpic} jiraUrlFor={jiraUrlFor} />}
-      {projects.length > 0 && <SentryOverview onOpen={openEpic} flash={flash} />}
-      {projects.length > 0 && <EpicPanel projects={projects} flash={flash} jump={epicJump} />}
+      </div>
+
+      <div className={show("sentry")}>
+      {projects.length > 0 ? <SentryOverview onOpen={openEpic} flash={flash} /> : <p className="text-slate-500 text-sm">프로젝트가 없습니다.</p>}
+      </div>
 
       {/* 프로젝트들 */}
+      <div className={show("projects")}>
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-lg font-semibold">프로젝트 ({projects.length})</h2>
         <Btn color="green" onClick={addProject}>+ 프로젝트 추가</Btn>
       </div>
       {projects.length === 0 && <p className="text-slate-500 text-sm mb-5">프로젝트가 없습니다. "+ 프로젝트 추가"로 시작하세요.</p>}
       {projects.map((p) => <ProjectCard key={p.id} proj={p} flash={flash} jumpTo={jumpTo} onDeleted={() => { flash("프로젝트 삭제됨"); loadProjects(); }} />)}
+      </div>
+
+      <div className={show("active")}>
 
       {/* 활성화된 작업 (전역) — 완료 전 진행 카드 + 처리 중 실시간, 클릭 시 프로젝트로 점프 */}
       <Section title={`활성화된 작업 (전 프로젝트) · ${active.length}건`} collapsible defaultOpen right={<Btn color="slate" onClick={loadActive}>새로고침</Btn>}>
@@ -2788,6 +2812,9 @@ function App() {
         )}
       </Section>
 
+      </div>
+
+      <div className={show("history")}>
       {/* 처리 이력 (전역) — 페이지네이션 */}
       <Section title="처리 이력 (전 프로젝트)" collapsible defaultOpen right={<Btn color="slate" onClick={loadHistory}>새로고침</Btn>}>
         {history.length === 0 ? <p className="text-slate-500 text-sm">아직 처리 이력이 없습니다.</p> : (() => {
@@ -2896,6 +2923,9 @@ function App() {
         })()}
       </Section>
 
+      </div>
+
+      <div className={show("logs")}>
       {/* 실시간 로그 (전역) */}
       <Section title="실시간 로그 (전 프로젝트)" collapsible defaultOpen>
         <div className="grid grid-cols-4 gap-4">
@@ -2910,6 +2940,8 @@ function App() {
           ))}
         </div>
       </Section>
+
+      </div>
 
       <p className="text-center text-slate-600 text-xs mt-6">로컬 전용 · 토큰은 외부로 전송되지 않습니다</p>
     </div>

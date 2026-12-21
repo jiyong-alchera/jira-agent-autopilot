@@ -59,11 +59,17 @@
   .projsum .tag.ok { background: rgba(16,185,129,.15); color: #6ee7b7; }
   .projsum .tag.need { background: rgba(245,158,11,.12); color: #fcd34d; }
   .projsum .tag button { margin-left: 4px; padding: 1px 6px; font-size: 11px; }
+  .topnav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px 0 14px; }
+  .topnav a { font-size: 13px; font-weight: 600; padding: 4px 12px; border-radius: 8px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155; text-decoration: none; }
+  .topnav a:hover { background: #334155; }
+  .topnav a.on { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+  .topnav .sep { width: 1px; height: 20px; background: #334155; margin: 0 4px; }
 </style>
 </head>
 <body>
 <main>
-<h1>실행 장비 <a class="nav" href="/">← 대시보드</a></h1>
+<h1>실행 장비</h1>
+<nav class="topnav"><a href="/">홈</a><a href="/#loops">루프 제어</a><a href="/#sentry">Sentry 자동 처리</a><a href="/#projects">프로젝트</a><a href="/#active">활성화된 작업</a><a href="/#history">처리 이력</a><a href="/#logs">실시간 로그</a><span class="sep"></span><a href="/console" target="_blank" rel="noopener">콘솔 ↗</a><a class="on" href="/devices">실행 장비</a></nav>
 <p class="hint">오토파일럿이 SSH 키로 접속해 빌드·테스트를 돌릴 사내 기기입니다. 기기에는 로그인·토큰을 두지 않고, 비밀번호 인증은 쓰지 않습니다. 메인 디바이스의 공개키가 기기의 <code>~/.ssh/authorized_keys</code>(Windows 관리자 계정은 <code>C:\ProgramData\ssh\administrators_authorized_keys</code>)에 있어야 합니다. Windows 는 「선택적 기능」에서 OpenSSH 서버를 켜 두세요.</p>
 
 <h2>에이전트를 기기에서</h2>
