@@ -94,8 +94,14 @@ function createProjectToolchains({ getProject, saveProject, listProjects, normal
     return T.merge(repos.map((r) => repoToolchain(cfg, r.name)));
   }
 
+  function notes(projectId) {
+    const cfg = getProject(projectId);
+    if (!cfg) return "";
+    return normalizeRepos(cfg).map((r) => { const t = stored(cfg)[r.name]; return t && t.notes ? `- ${r.name}: ${t.notes}` : null; }).filter(Boolean).join("\n");
+  }
+
   const projects = () => listProjects().filter((p) => p.enabled !== false);
-  return { enqueue, onProjectSaved, setExtra, status, merged, projects, pending: () => queue.length + running.size };
+  return { enqueue, onProjectSaved, setExtra, status, merged, notes, projects, pending: () => queue.length + running.size };
 }
 
 module.exports = { createProjectToolchains };

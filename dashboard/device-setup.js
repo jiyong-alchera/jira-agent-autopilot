@@ -1,9 +1,68 @@
-// 실행 장비에 프로젝트별 도구를 설치한다. 프로젝트에 할당된 레포들의 toolchain 을 합쳐 고정 레시피(toolchain.js)로 스크립트를 만들고
-// ssh 로 돌린다. 설치 기록은 기기 · 프로젝트별로 남기고, 끝나면 사양을 다시 수집해 매칭 능력(tool:*)을 갱신한다.
+// 실행 장비에 프로젝트별 도구를 설치한다. 기본은 LLM 셋업 — 메인 디바이스의 claude 가 `device-shell` 로만 그 기기에 명령을 보내
+// OS(mac · linux · windows)에 맞게 설치한다. LLM 이 안 되거나 실패하면 macOS 는 고정 brew 레시피(toolchain.js)로 대신한다.
+// 설치 기록은 기기 · 프로젝트별로 남기고, 끝나면 사양을 다시 수집해 매칭 능력(tool:*)을 갱신한다.
 const fs = require("fs");
 const path = require("path");
 const { spawn: nodeSpawn } = require("child_process");
 const T = require("./toolchain");
+const RS = require("./remote-shell");
+
+const POSIX_PATH = 'export PATH="$HOME/.local/bin:$HOME/autopilot-worker/tools/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH"; [ -f "$HOME/autopilot-worker/tools/env.sh" ] && . "$HOME/autopilot-worker/tools/env.sh"';
+const SETUP_TIMEOUT_MS = 90 * 60 * 1000;
+
+const fmtTools = (tc) => Object.entries(tc || {}).map(([k, v]) => `- ${k}${v.versions && v.versions.length ? " " + v.versions.join(" / ") : ""}`).join("\n") || "- (없음)";
+
+function setupPrompt({ device, project, toolchain, repoNotes }) {
+  const sp = device.specs || {};
+  const plat = device.platform || sp.os || "unknown";
+  const have = Object.entries(sp.tools || {}).map(([k, v]) => `- ${k}: ${String(v).slice(0, 80)}`).join("\n") || "- (아직 모름)";
+  return `너는 사내 실행 장비 셋업 담당이다. 기기 「${device.name}」(${device.user}@${device.host}, 플랫폼 ${plat}, ${sp.osVersion || ""} ${sp.arch || ""})에
+프로젝트 「${project.name || project.id}」의 레포들을 빌드 · 단위 테스트 · E2E 할 수 있도록 필요한 도구를 설치하라.
+
+[기기 명령 실행 방법 — 이것만 쓴다]
+- \`device-shell -- '<명령>'\` 또는 여러 줄은 \`device-shell - <<'EOF' … EOF\` 로 그 기기에서 실행한다. 출력과 종료 코드가 돌아온다(기본 제한 20분, --timeout 초).
+- 셸: ${plat === "windows" ? "Windows PowerShell 5.1 스크립트로 쓴다(cmd 가 필요하면 cmd /c)." : "sh(POSIX) 로 쓴다. bash 문법이 필요하면 bash -lc."}
+- 매 호출 앞에 ~/autopilot-worker/tools/bin 과 env.${plat === "windows" ? "ps1" : "sh"} 가 PATH · 환경에 들어간다.
+- 메인 디바이스(이 맥)에서는 device-shell 외의 명령을 실행하지 않는다.
+
+[필요한 도구 — 레포 분석 결과(프로젝트 합계)]
+${fmtTools(toolchain)}
+
+[레포별 메모]
+${repoNotes || "(없음)"}
+
+[지금 기기에 있는 도구(마지막 사양 수집)]
+${have}
+
+[규칙]
+1. 비밀번호 입력 · 관리자 승인(UAC) · sudo 비밀번호가 필요한 설치는 하지 않는다. Linux 는 \`sudo -n true\` 가 성공할 때만 sudo 를 쓴다. 막히면 manual 에 사람이 할 일로 적고 다음 도구로 넘어간다.
+2. 사용자 범위 설치를 우선한다. Windows: scoop(없으면 관리자 아닌 PowerShell 로 설치), 필요하면 winget --scope user. macOS: Homebrew(없으면 manual). Linux: sudo -n 이 되면 apt/dnf, 아니면 ~/.local 아래(fnm/nvm, uv, go tarball, Temurin tarball 등).
+3. 이미 요구 버전이 있으면 건드리지 않는다. 다른 버전을 지우거나 바꾸지 않는다(여러 버전 공존). 버전이 여러 개면 모두 설치하고, 첫 번째를 기본으로 한다.
+4. 새로 깐 실행 파일은 ~/autopilot-worker/tools/bin 에 링크(Windows 는 PATH 추가로 대신)하고, JAVA_HOME · ANDROID_HOME 같은 환경 변수와 PATH 추가는 ~/autopilot-worker/tools/env.${plat === "windows" ? "ps1($env:X='…' 형식)" : "sh(export X=… 형식)"} 에 중복 없이 적는다.
+5. 기기의 다른 사용자 데이터 · 설정 · 서비스를 건드리지 않는다. 재부팅 · 로그아웃 금지. 사용자 셸 프로필(.zshrc, $PROFILE)도 고치지 않는다.
+6. Playwright 브라우저 · npm/pnpm/maven/go 의존성은 설치하지 않는다(레포 실행 때 받는다). gradle 은 레포의 gradlew 를 쓰므로 설치하지 않는다. pnpm · yarn 은 corepack 으로 켠다.
+7. docker: macOS 는 colima + docker CLI + compose, Linux 는 docker 엔진(sudo -n 필요, 안 되면 manual), Windows 는 Docker Desktop 이 있으면 확인만 하고 없으면 manual(관리자 필요).
+8. 각 도구를 설치한 뒤 버전 확인 명령으로 검증한다. 검증이 안 되면 fail 로 적는다.
+9. 사람에게 묻지 않는다. 판단이 필요하면 안전한 쪽으로 정하고 notes 에 남긴다.
+
+[마지막 출력 — 반드시]
+맨 마지막 줄에 정확히 다음 형식 한 줄만 쓴다(앞뒤 코드펜스 금지):
+@@result {"tools":[{"tool":"<도구>","state":"ok|fail|skip","msg":"<버전 또는 이유>"}],"manual":["<사람이 할 일>"],"notes":"<한두 문장>"}`;
+}
+
+function parseResult(text) {
+  const lines = String(text || "").split(/\r?\n/).filter((l) => l.includes("@@result"));
+  if (!lines.length) return null;
+  const l = lines[lines.length - 1];
+  const i = l.indexOf("{"), j = l.lastIndexOf("}");
+  if (i < 0 || j <= i) return null;
+  try {
+    const o = JSON.parse(l.slice(i, j + 1));
+    const steps = (Array.isArray(o.tools) ? o.tools : []).filter((x) => x && x.tool).slice(0, 40)
+      .map((x) => ({ tool: String(x.tool).slice(0, 40), state: ["ok", "fail", "skip"].includes(x.state) ? x.state : "fail", msg: String(x.msg || "").slice(0, 200) }));
+    return { steps, manual: (Array.isArray(o.manual) ? o.manual : []).map((x) => String(x).slice(0, 300)).slice(0, 12), notes: String(o.notes || "").slice(0, 600) };
+  } catch { return null; }
+}
 
 const LOG_KEEP = 400 * 1024;
 
@@ -24,7 +83,8 @@ function parseSteps(text) {
   return { steps: Object.values(steps), done };
 }
 
-function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, now = () => Date.now(), log = () => {} }) {
+// agent({deviceId, prompt, logFile, timeoutMs}) → {code, text}: LLM 셋업 실행기(server.js 가 claude 로 만든다). 없으면 brew 레시피만.
+function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, now = () => Date.now(), log = () => {}, agent = null }) {
   const dir = path.join(stateDir, "setup");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "setup.json");
@@ -39,6 +99,8 @@ function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, n
   function get(deviceId, projectId) { return (rec[deviceId] || {})[projectId] || null; }
   function put(deviceId, projectId, v) { (rec[deviceId] || (rec[deviceId] = {}))[projectId] = v; save(); }
 
+  const isMac = (d) => (d.platform || (d.specs && d.specs.os)) === "mac";
+
   async function runOne(deviceId, projectId) {
     const d = devices.raw(deviceId);
     const r = get(deviceId, projectId);
@@ -46,10 +108,37 @@ function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, n
     const tools = Object.keys(tc);
     if (!d || d.status !== "online") { put(deviceId, projectId, { ...r, status: "failed", endedAt: now(), error: `${d ? d.name : deviceId} 에 연결되지 않습니다` }); return; }
     if (!tools.length) { put(deviceId, projectId, { ...r, status: "done", endedAt: now(), tools: [], steps: [], error: "설치할 도구가 없습니다(레포 분석 결과가 비어 있음)" }); return; }
-    const script = T.macInstallScript(tc, { workDir: d.workDir || "autopilot-worker" });
-    put(deviceId, projectId, { ...r, status: "running", startedAt: now(), tools, steps: [] });
+    put(deviceId, projectId, { ...r, status: "running", startedAt: now(), tools, steps: [], manual: [], notes: "", method: agent ? "llm" : "brew" });
     const lf = logFile(deviceId, projectId);
     fs.writeFileSync(lf, `# ${new Date(now()).toISOString()} ${d.name} · ${projectId} · ${tools.join(", ")}\n`);
+    let fallbackWhy = "";
+    if (agent) {
+      const prompt = setupPrompt({ device: d, project: toolchains.projects().find((p) => p.id === projectId) || { id: projectId }, toolchain: tc, repoNotes: toolchains.notes ? toolchains.notes(projectId) : "" });
+      let out = { code: 1, text: "" };
+      try { out = await agent({ deviceId, prompt, logFile: lf, timeoutMs: SETUP_TIMEOUT_MS }); } catch (e) { out = { code: 1, text: "", error: e.message }; }
+      const res = parseResult(out.text);
+      if (res) {
+        const failed = res.steps.filter((x) => x.state === "fail");
+        put(deviceId, projectId, { ...get(deviceId, projectId), status: failed.length ? "partial" : "done", endedAt: now(), exitCode: out.code, method: "llm", steps: res.steps, manual: res.manual, notes: res.notes,
+          error: failed.map((x) => `${x.tool}: ${x.msg}`).join(" · ") });
+        log(`[setup] ${d.name} ${projectId} → ${get(deviceId, projectId).status} (llm)`);
+        try { await devices.probe(deviceId); } catch {}
+        return;
+      }
+      fallbackWhy = `LLM 셋업이 결과를 내지 못했습니다(${out.error || `종료 코드 ${out.code}`})`;
+      fs.appendFileSync(lf, `\n# ${fallbackWhy}\n`);
+      if (!isMac(d)) {
+        put(deviceId, projectId, { ...get(deviceId, projectId), status: "failed", endedAt: now(), exitCode: out.code, error: fallbackWhy });
+        try { await devices.probe(deviceId); } catch {}
+        return;
+      }
+      fs.appendFileSync(lf, "# macOS 고정 brew 레시피로 대신 설치합니다\n");
+    } else if (!isMac(d)) {
+      put(deviceId, projectId, { ...get(deviceId, projectId), status: "failed", endedAt: now(), error: "LLM 셋업을 쓸 수 없고, 고정 레시피는 macOS 만 지원합니다" });
+      return;
+    }
+    const script = T.macInstallScript(tc, { workDir: d.workDir || "autopilot-worker" });
+    put(deviceId, projectId, { ...get(deviceId, projectId), method: "brew", notes: fallbackWhy });
     let out = "";
     const code = await new Promise((resolve) => {
       const child = spawn("ssh", devices.sshArgs(d, ["-T", "-o", "ServerAliveInterval=30"]).concat(["bash", "-s"]), { stdio: ["pipe", "pipe", "pipe"] });
@@ -68,7 +157,7 @@ function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, n
     try { const st = fs.statSync(lf); if (st.size > LOG_KEEP) { const buf = fs.readFileSync(lf); fs.writeFileSync(lf, buf.subarray(buf.length - LOG_KEEP)); } } catch {}
     const { steps, done } = parseSteps(out);
     const failed = steps.filter((s) => s.state === "fail");
-    put(deviceId, projectId, { ...get(deviceId, projectId), status: code === 0 && done === 0 ? "done" : failed.length ? "partial" : "failed", endedAt: now(), exitCode: code, steps,
+    put(deviceId, projectId, { ...get(deviceId, projectId), status: code === 0 && done === 0 ? "done" : failed.length ? "partial" : "failed", endedAt: now(), exitCode: code, steps, method: "brew",
       error: failed.length ? failed.map((s) => `${s.tool}: ${s.msg}`).join(" · ") : code === 0 ? "" : out.trim().split("\n").slice(-2).join(" / ").slice(0, 300) });
     log(`[setup] ${d.name} ${projectId} → ${get(deviceId, projectId).status}`);
     try { await devices.probe(deviceId); } catch {}
@@ -79,7 +168,7 @@ function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, n
     const d = devices.raw(deviceId);
     if (!d) throw err(404, "기기를 찾을 수 없습니다");
     if (!toolchains.projects().some((p) => p.id === projectId)) throw err(404, "활성 프로젝트가 아닙니다");
-    if (d.specs && d.specs.os && d.specs.os !== "mac") throw err(409, `${d.specs.os} 기기 설치는 아직 지원하지 않습니다(macOS 만)`);
+    if (!agent && !isMac(d)) throw err(409, "LLM 셋업을 쓸 수 없어 macOS 기기만 설치할 수 있습니다");
     const cur = get(deviceId, projectId);
     if (cur && (cur.status === "running" || cur.status === "queued")) return cur;
     put(deviceId, projectId, { status: "queued", queuedAt: now(), tools: Object.keys(toolchains.merged(projectId)) });
@@ -104,9 +193,33 @@ function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, n
     });
   }
 
+  // device-shell 이 부른다 — 기기 플랫폼 셸에 명령을 표준입력으로 넣어 돌리고 출력을 흘린다.
+  function exec(deviceId, { cmd, timeoutSec }, { write, signal }) {
+    const d = devices.raw(deviceId);
+    if (!d) return Promise.reject(err(404, "기기를 찾을 수 없습니다"));
+    if (!d.hostKeys) return Promise.reject(err(409, "호스트 키가 확인되지 않았습니다"));
+    const c = String(cmd || "");
+    if (!c.trim()) return Promise.reject(err(400, "cmd 가 비어 있습니다"));
+    if (c.length > 60000) return Promise.reject(err(400, "cmd 가 너무 깁니다"));
+    const t = Math.max(5, Math.min(3600, parseInt(timeoutSec, 10) || 1200));
+    const input = RS.isWindows(d) ? `${RS.WIN_PATH}\n${c}\n` : `${POSIX_PATH}\n${c}\n`;
+    return new Promise((resolve) => {
+      const child = spawn("ssh", devices.sshArgs(d, ["-T", "-o", "ServerAliveInterval=30"]).concat(RS.shellArgs(d)), { stdio: ["pipe", "pipe", "pipe"] });
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; child.kill("SIGTERM"); }, t * 1000);
+      const onAbort = () => child.kill("SIGTERM");
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+      child.stdout.on("data", (b) => write(String(b)));
+      child.stderr.on("data", (b) => write(String(b)));
+      child.on("error", (e) => write(`${e.message}\n`));
+      child.on("close", (code) => { clearTimeout(timer); if (signal) signal.removeEventListener("abort", onAbort); resolve(timedOut ? 124 : code == null ? 1 : code); });
+      child.stdin.end(input);
+    });
+  }
+
   function readLog(deviceId, projectId) { try { return fs.readFileSync(logFile(deviceId, projectId), "utf8"); } catch { return ""; } }
   function forget(deviceId) { delete rec[deviceId]; save(); }
-  return { start, startAll, status, readLog, forget, get };
+  return { start, startAll, status, readLog, forget, get, exec, hasAgent: () => !!agent };
 }
 
 function mountDeviceSetup(app, { setup }) {
@@ -118,7 +231,19 @@ function mountDeviceSetup(app, { setup }) {
       res.json({ ok: true, started: p ? [{ project: p, ...setup.start(req.params.id, p) }] : setup.startAll(req.params.id) });
     } catch (e) { send(res, e); }
   });
+  app.post("/api/devices/:id/exec", async (req, res) => {
+    // 기기에서 아무 명령이나 돌리는 API — 메인 디바이스 안(루프백)에서 온 요청만.
+    if (!isLoopback(req.socket.remoteAddress) || req.headers["x-forwarded-for"]) return send(res, Object.assign(new Error("기기 셸은 메인 디바이스에서만 부를 수 있습니다"), { code: 403 }));
+    const ac = new AbortController();
+    res.on("close", () => { if (!res.writableEnded) ac.abort(); });
+    let started = false;
+    const write = (s) => { if (!started) { started = true; res.status(200).set({ "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" }); res.flushHeaders(); } res.write(s); };
+    try { const code = await setup.exec(req.params.id, req.body || {}, { write, signal: ac.signal }); write(`\n@@exit ${code}\n`); res.end(); }
+    catch (e) { if (started) { res.write(`\n${e.message}\n@@exit 1\n`); res.end(); } else send(res, e); }
+  });
   app.get("/api/devices/:id/setup/:project/log", (req, res) => res.type("text/plain; charset=utf-8").send(setup.readLog(req.params.id, req.params.project)));
 }
 
-module.exports = { createDeviceSetup, mountDeviceSetup, parseSteps };
+const isLoopback = (addr) => /^(127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+)$/.test(String(addr || ""));
+
+module.exports = { createDeviceSetup, mountDeviceSetup, parseSteps, parseResult, setupPrompt };

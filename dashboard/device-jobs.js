@@ -5,6 +5,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { spawn: nodeSpawn } = require("child_process");
 const monitorLib = require("./lib-monitor");
+const RS = require("./remote-shell");
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const KEY_RE = /^[A-Z][A-Z0-9]*-\d+$/;
@@ -156,7 +157,28 @@ function createDeviceJobs({ devices, stateDir, srcRoot, spawn = nodeSpawn, now =
   async function stopRemote(job) {
     const d = devices.raw(job.device);
     if (!d) return;
-    await step("ssh", devices.sshArgs(d, ["-T"]).concat(["sh", "-s"]), { input: stopScript(job.dir), timeoutMs: 20000 });
+    const win = RS.isWindows(d);
+    await step("ssh", devices.sshArgs(d, ["-T"]).concat(RS.shellArgs(d)), { input: win ? RS.winStopScript(job) : stopScript(job.dir), timeoutMs: 30000 });
+  }
+
+  // Windows 는 rsync 가 없어 tar 로 묶어 보낸다(--delete 없음: 지운 파일은 기기에 남는다).
+  function tarSync(d, src, dir) {
+    return new Promise((resolve) => {
+      const ex = SYNC_EXCLUDES.flatMap((x) => ["--exclude", x.replace(/\/$/, "")]);
+      const tar = spawn("tar", ["-cf", "-", ...ex, "-C", src, "."], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, COPYFILE_DISABLE: "1" } });
+      const ssh = spawn("ssh", devices.sshArgs(d, ["-T"]).concat([RS.winUntarCommand(dir)]), { stdio: ["pipe", "pipe", "pipe"] });
+      let tail = "";
+      const take = (b) => { tail = (tail + String(b)).slice(-2000); };
+      tar.stderr.on("data", take); ssh.stdout.on("data", take); ssh.stderr.on("data", take);
+      tar.stdout.pipe(ssh.stdin);
+      let tarCode = null;
+      tar.on("close", (c) => { tarCode = c; });
+      tar.on("error", (e) => take(e.message + "\n"));
+      ssh.on("error", (e) => take(e.message + "\n"));
+      const timer = setTimeout(() => { tar.kill("SIGTERM"); ssh.kill("SIGTERM"); }, 10 * 60 * 1000);
+      ssh.on("close", (c) => { clearTimeout(timer); resolve({ code: c === 0 && (tarCode == null || tarCode === 0) ? 0 : (c || tarCode || 1), tail }); });
+      procs.set(ssh, true);
+    });
   }
 
   // write(text) 로 출력을 흘려보내고, 끝나면 job 을 돌려준다. signal.aborted 가 되면(호출 쪽 연결 끊김) 기기 작업도 멈춘다.
@@ -183,7 +205,8 @@ function createDeviceJobs({ devices, stateDir, srcRoot, spawn = nodeSpawn, now =
       if (input.sync) {
         write(`[remote-run] ${d.name}(${d.host}) ~/${job.dir} 로 동기화 …\n`);
         const t0 = now();
-        const r = await step("rsync", rsyncArgs({ src: input.src, device: d, dir: job.dir, sshCmd: sshCmdOf(d) }), { timeoutMs: 10 * 60 * 1000 });
+        const r = RS.isWindows(d) ? await tarSync(d, input.src, job.dir)
+          : await step("rsync", rsyncArgs({ src: input.src, device: d, dir: job.dir, sshCmd: sshCmdOf(d) }), { timeoutMs: 10 * 60 * 1000 });
         job.syncMs = now() - t0;
         if (r.code !== 0) { write(r.tail); throw Object.assign(new Error(`동기화 실패(종료 코드 ${r.code})`), { exit: 98 }); }
       }
@@ -191,14 +214,15 @@ function createDeviceJobs({ devices, stateDir, srcRoot, spawn = nodeSpawn, now =
       job.status = "running"; save();
       write(`[remote-run] 실행: ${input.cmd}\n`);
       let buf = "";
-      const r = await step("ssh", devices.sshArgs(d, ["-T"]).concat(["sh", "-s"]), {
-        input: runScript({ dir: job.dir, cmd: input.cmd, project: input.project, key: input.key, jobId: job.id }),
+      const rs = { dir: job.dir, cmd: input.cmd, project: input.project, key: input.key, jobId: job.id };
+      const r = await step("ssh", devices.sshArgs(d, ["-T"]).concat(RS.shellArgs(d)), {
+        input: RS.isWindows(d) ? RS.winRunScript(rs) : runScript(rs),
         timeoutMs: input.timeoutSec * 1000,
         onTimeout: (child) => { stopRemote(job).finally(() => child.kill("SIGTERM")); },
         onData: (s) => {
           if (job.remotePid == null) {
             buf += s;
-            const m = buf.match(/^@@awpid (\d+)\n/m);
+            const m = buf.match(/^@@awpid (\d+)\r?\n/m);
             if (!m && buf.length < 200) return;
             if (m) { job.remotePid = +m[1]; save(); s = buf.replace(m[0], ""); } else s = buf;
             if (job.remotePid == null) job.remotePid = 0;

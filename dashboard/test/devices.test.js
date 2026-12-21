@@ -97,7 +97,7 @@ test("등록 → 지문 확인 → 사양 수집 흐름", async () => {
   assert.strictEqual(t.status, "online");
   assert.strictEqual(t.specs.memGB, 16);
   assert.ok(fs.readFileSync(devs.knownHostsFile, "utf8").includes(KEY_LINE));
-  const sshCall = exec.calls.find((c) => c.bin === "ssh");
+  const sshCall = exec.calls.find((c) => c.bin === "ssh" && c.args.slice(-2).join(" ") === "sh -s");
   assert.strictEqual(sshCall.input, D.PROBE_SCRIPT, "사양 수집은 고정 스크립트만 보낸다");
   await assert.rejects(() => devs.add({ host: "192.168.2.10", user: "dev" }), /이미 있습니다/);
   const again = D.createDevices({ stateDir: dir, exec, userKnownHosts: userKH });

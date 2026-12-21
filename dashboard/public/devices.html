@@ -55,7 +55,7 @@
 <main>
 <p style="margin:0 0 6px"><a href="/" style="color:#94a3b8;font-size:13px">← 대시보드로</a></p>
 <h1>실행 장비</h1>
-<p class="hint">오토파일럿이 SSH 키로 접속해 빌드·테스트를 돌릴 사내 기기입니다. 기기에는 로그인·토큰을 두지 않고, 비밀번호 인증은 쓰지 않습니다. 메인 디바이스의 공개키가 기기의 <code>~/.ssh/authorized_keys</code>에 있어야 합니다.</p>
+<p class="hint">오토파일럿이 SSH 키로 접속해 빌드·테스트를 돌릴 사내 기기입니다. 기기에는 로그인·토큰을 두지 않고, 비밀번호 인증은 쓰지 않습니다. 메인 디바이스의 공개키가 기기의 <code>~/.ssh/authorized_keys</code>(Windows 관리자 계정은 <code>C:\ProgramData\ssh\administrators_authorized_keys</code>)에 있어야 합니다. Windows 는 「선택적 기능」에서 OpenSSH 서버를 켜 두세요.</p>
 
 <h2>기기 추가</h2>
 <div class="card">
@@ -174,11 +174,11 @@
         const steps = (p.steps || []).map((x) => `<span class="tag" title="${esc(x.msg)}">${x.state === "ok" ? "✓" : x.state === "fail" ? "✗" : x.state === "skip" ? "–" : "…"} ${esc(x.tool)}</span>`).join("");
         return `<tr><td>${esc(p.name)}</td><td>${(p.tools || []).map((t) => `<span class="tag">${esc(t)}</span>`).join("") || `<span class="hint">분석 결과 없음</span>`}</td>
           <td><span class="st ${p.status === "done" ? "online" : run ? "online" : p.status === "none" ? "" : "offline"}">${esc(SST[p.status] || p.status)}</span>${p.endedAt ? `<div class="hint">${esc(fmtT(p.endedAt))}</div>` : ""}</td>
-          <td>${steps}${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}${p.status !== "none" ? ` <a href="/api/devices/${esc(d.id)}/setup/${esc(p.project)}/log" target="_blank">로그</a>` : ""}</td>
+          <td>${p.method ? `<span class="tag">${p.method === "llm" ? "LLM 셋업" : "brew 레시피"}</span>` : ""}${steps}${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}${(p.manual || []).length ? `<div class="hint">사람이 할 일: ${p.manual.map(esc).join(" · ")}</div>` : ""}${p.notes ? `<div class="hint">${esc(p.notes)}</div>` : ""}${p.status !== "none" ? ` <a href="/api/devices/${esc(d.id)}/setup/${esc(p.project)}/log" target="_blank">로그</a>` : ""}</td>
           <td><button data-act="setup" data-project="${esc(p.project)}" ${run || !(p.tools || []).length ? "disabled" : ""}>${run ? "진행 중" : p.status === "none" ? "설치" : "다시 설치"}</button></td></tr>`; }).join("")}
       </tbody></table>
       <div class="row" style="margin-top:6px"><button data-act="setupall" ${busy ? "disabled" : ""}>모든 프로젝트 설치</button>
-      <span class="hint">레포 분석 결과(프로젝트 설정 → 레포별 도구)로 brew 설치 · 이미 있으면 건너뜀 · 끝나면 사양 다시 수집</span></div></details>`;
+      <span class="hint">레포 분석 결과(프로젝트 설정 → 레포별 도구)를 보고 LLM 이 기기 OS 에 맞게 설치(Windows scoop/winget · mac brew · Linux apt/사용자 폴더). LLM 이 실패하면 macOS 는 고정 brew 레시피로 대신 · 이미 있으면 건너뜀 · 끝나면 사양 다시 수집</span></div></details>`;
   }
 
   function render(devs) {

@@ -2555,7 +2555,29 @@ app.patch("/api/projects/:id/toolchains/:repo", (req, res) => {
 });
 // 실행 장비 프로젝트별 설치
 const deviceSetupMod = require("./device-setup");
-const deviceSetup = deviceSetupMod.createDeviceSetup({ devices, toolchains: projectToolchains, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), log: (m) => console.log(m) });
+// LLM 기기 셋업 — claude 가 device-shell(그 기기 셸)만 쓰도록 도구를 묶어 돌린다. 사람이 읽는 전사는 설치 로그에 붙는다.
+const DEVICE_SETUP_MODEL = process.env.DEVICE_SETUP_MODEL || "claude-sonnet-5-5";
+function deviceSetupAgent({ deviceId, prompt, logFile, timeoutMs }) {
+  return new Promise((resolve) => {
+    const work = path.join(SCRIPTS_DIR, "repos", ".state", "devices", "setup", "work");
+    fs.mkdirSync(work, { recursive: true });
+    const env = { ...process.env, PATH: `${path.join(SCRIPTS_DIR, "bin")}:${process.env.PATH}`, AW_DEVICE: deviceId, AW_SETUP_LOG: logFile, AW_DASHBOARD_URL: `http://127.0.0.1:${PORT}`, CLAUDE_CODE_ARTIFACT: "0" };
+    const cl = spawn("claude", ["-p", "--model", DEVICE_SETUP_MODEL, "--output-format", "stream-json", "--verbose",
+      "--allowedTools", "Bash(device-shell:*)", "--disallowedTools", "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent"], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] });
+    const rd = spawn("node", [path.join(SCRIPTS_DIR, "render-claude-stream.js"), logFile], { cwd: work, stdio: ["pipe", "pipe", "pipe"] });
+    cl.stdout.pipe(rd.stdin);
+    cl.stderr.on("data", (b) => { try { fs.appendFileSync(logFile, String(b)); } catch {} });
+    let text = "", clCode = null;
+    rd.stdout.on("data", (b) => { text += b; });
+    const timer = setTimeout(() => { cl.kill("SIGTERM"); }, timeoutMs);
+    cl.on("error", (e) => { try { fs.appendFileSync(logFile, `claude 실행 실패: ${e.message}\n`); } catch {} });
+    cl.on("close", (c) => { clCode = c; });
+    rd.on("close", (c) => { clearTimeout(timer); resolve({ code: clCode == null ? c : (clCode || c), text }); });
+    cl.stdin.end(prompt);
+  });
+}
+const deviceSetup = deviceSetupMod.createDeviceSetup({ devices, toolchains: projectToolchains, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), log: (m) => console.log(m),
+  agent: process.env.DEVICE_SETUP_LLM === "0" ? null : deviceSetupAgent });
 devices.setAfterTrust((id) => deviceSetup.startAll(id));
 deviceSetupMod.mountDeviceSetup(app, { setup: deviceSetup });
 const deviceJobs = deviceJobsMod.createDeviceJobs({ devices, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), srcRoot: path.join(SCRIPTS_DIR, "repos") });

@@ -738,7 +738,8 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | PATCH | `/api/projects/:id/toolchains/:repo` | body `{extra}` — 수동 도구(`docker, python@3.12, -playwright`) |
 | GET | `/api/devices/:id/setup` | 기기의 활성 프로젝트별 설치 상태 · 도구 · 단계 결과, 지금 사양 기준 `ready`(운용 가능) · `missing`(부족 도구) · `analyzed` |
 | POST | `/api/devices/:id/setup` | body `{project?}` — 그 프로젝트(없으면 모든 활성 프로젝트) 설치를 차례로 시작 |
-| GET | `/api/devices/:id/setup/:project/log` | 설치 로그(text) |
+| GET | `/api/devices/:id/setup/:project/log` | 설치 로그(text) — LLM 전사 · device-shell 명령과 출력 포함 |
+| POST | `/api/devices/:id/exec` | body `{cmd, timeoutSec?}` — 기기 플랫폼 셸에서 명령 실행, 평문 스트림 `@@exit <코드>` 로 끝. **루프백 전용**(`bin/device-shell` 이 부름) |
 | POST | `/api/devices/pick` | body `{project, key}` — 카드 라벨(`worker-*`) · plan 출력의 `REQUIRES:` · 프로젝트 `deviceRequires` 로 조건을 모으고, 정책(`devicePolicy`)과 기기 상태(연결 · 바쁨 · 동시 실행)로 기기를 고른다. 응답 `{device, requires, sources, local, unmet, reason}` |
 | GET | `/api/devices/jobs?device=&limit=50` | 원격 실행 기록(최근순, 최대 200건 보관) |
 | POST | `/api/devices/:id/jobs/:jobId/stop` | 실행 중인 원격 작업의 프로세스 그룹을 멈춘다(TERM → 3초 뒤 KILL) |
@@ -1118,7 +1119,7 @@ tail -f loop-plan.log loop-build.log
 
 > 화면 · 로그 · 에이전트 지시문에서 대시보드와 claude 가 도는 이 맥은 **메인 디바이스**로 표시합니다(부하 패널 탭, 배정 사유 「카드 조건 없음 — 메인 디바이스에서 실행」, 실행 로그 `실행 장비: 메인 디바이스 — …`).
 
-claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사내 기기(Windows 버그 → Windows PC, GPU 실측 → GPU PC)에서 빌드 · 테스트만 SSH 로 돌리는 구조의 1단계입니다. 대시보드 제목 옆 **[실행 장비]**(`/devices`)에서 관리합니다. 기기 등록 · 사양 수집 · 리소스 관제 · 원격 실행(`remote-run`) · 카드별 기기 배정과 build 에이전트 연동까지 들어 있습니다. Windows 기기(PowerShell 판 수집 · 실행)는 아직입니다.
+claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사내 기기(Windows 버그 → Windows PC, GPU 실측 → GPU PC)에서 빌드 · 테스트만 SSH 로 돌리는 구조의 1단계입니다. 대시보드 제목 옆 **[실행 장비]**(`/devices`)에서 관리합니다. 기기 등록 · 사양 수집 · 리소스 관제 · 원격 실행(`remote-run`) · 카드별 기기 배정과 build 에이전트 연동까지 들어 있습니다. Windows 기기도 사양 수집 · 리소스 관제 · 원격 실행 · LLM 셋업을 지원합니다.
 
 - **준비(기기마다 한 번, 사람이):** SSH 켜기(macOS 「원격 로그인」, Linux `sshd`), 이 맥의 공개키를 그 기기 계정의 `~/.ssh/authorized_keys` 에 넣기. 비밀번호 인증은 쓰지 않습니다(`BatchMode=yes`). 전용 계정(예: `autopilot`)을 권합니다.
 - **추가:** 호스트 · 계정(· 포트 · 키 · 라벨)을 넣으면 `ssh-keyscan` 으로 호스트 키를 받아 지문을 보여 줍니다. 이 맥의 `~/.ssh/known_hosts` 에 같은 키가 있으면 「메인 디바이스 known_hosts 와 일치」가 붙습니다. **[이 지문 신뢰]** 를 눌러야 전용 known_hosts(`repos/.state/devices/known_hosts`)에 저장하고 접속합니다. 이후 접속은 `StrictHostKeyChecking=yes` 라 키가 바뀌면 「호스트 키 바뀜」으로 멈춥니다.
@@ -1138,15 +1139,21 @@ claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사�
   - **기기가 정해지면:** 에이전트 환경에 `AW_DEVICE` · `AW_KEY` · `AW_PHASE` 와 `bin/` 이 PATH 로 들어가고, 지시문에 「빌드 · 테스트는 `remote-run -- '<명령>'` 으로 그 기기에서, git · gh · Jira 는 이 맥에서, 기기 연결 실패면 이 맥에서 같은 검증 후 PR 본문에 기재, PR 검증 절에 `실행 장비: <이름>` 과 명령 · 결과」가 붙습니다. 실행 로그에 `>> [KEY] 실행 장비: <이름> — <사유>` 가 남습니다.
   - **조건은 있는데 맞는 기기가 없으면:** 멈추지 않습니다. 이 맥에서 할 수 있는 검증을 끝까지 하고, 그 환경에서만 확인할 수 있는 항목을 PR 본문에 「실행 환경 미검증(<조건>)」 목록으로 남기게 합니다.
 - **레포별 도구 분석(LLM):** 프로젝트 설정에서 레포를 추가하거나 주소 · 브랜치를 바꿔 저장하면, 서버가 그 레포를 GitHub API 로 읽어(파일 트리 + `go.mod` · `.nvmrc` · `package.json` · `pom.xml` · `build.gradle` · `pyproject.toml` · `.python-version` · CI 워크플로 · Dockerfile · README 등) 프로젝트 엔진(LLM)에 넘기고, 빌드 · 단위 테스트 · E2E 에 필요한 도구와 버전을 JSON 으로 받아 프로젝트의 `toolchains.<레포>` 에 저장합니다(`project-toolchains.js` · `toolchain.js`). 도구 이름은 고정 목록(node · pnpm · yarn · playwright · go · java · maven · gradle · android-sdk · python · uv · docker · docker-compose · xcode · cocoapods · rust · dotnet)만 받습니다. LLM 이 실패하면 규칙 기반 감지 결과를 쓰고 사유를 남깁니다. 한 번에 한 레포씩 돌고, 클론은 하지 않습니다. 설정 화면 Git Repositories 아래 「레포별 도구」에서 결과 · 근거(마우스 올림) · 방식(LLM/규칙)을 보고, **[다시 분석]** · **[전체 다시 분석]** 과 수동 칸(`docker, python@3.12` 더하기 · `-playwright` 빼기)으로 고칩니다. 화면이 저장할 때 보낸 `toolchains` 는 무시합니다(서버가 관리).
-- **프로젝트별 설치:** [실행 장비] 화면 기기 카드의 「프로젝트 설치」 표에서 활성 프로젝트마다 **[설치]**(다시 설치) 버튼을 누르거나 **[모든 프로젝트 설치]** 를 누릅니다. 지문을 신뢰해 처음 연결될 때도 모든 활성 프로젝트 설치가 저절로 돕니다. 그 프로젝트 레포들의 도구를 합쳐 고정 레시피(`toolchain.js` `macInstallScript`)로 스크립트를 만들어 `ssh … bash -s` 로 돌립니다.
-  - **macOS 레시피(Homebrew, sudo 없음):** node@<주 버전>(+ corepack 으로 pnpm · yarn) · go(정확한 버전은 `go.mod` toolchain 으로 go 가 받음) · openjdk@<버전>(버전마다) + maven · uv + `uv python install <버전>` · docker CLI + compose + buildx + **colima**(`colima start`, `brew services` 로 재부팅 후에도) · android-commandlinetools + sdkmanager(platform · build-tools) · cocoapods · Xcode 는 있는지만 확인. Playwright 브라우저는 레포마다 실행 때 `npx playwright install` 로 받고, dotnet 은 관리자 비밀번호가 필요해 건너뜁니다. 이미 깔린 것은 그대로 둡니다. Homebrew 가 없으면 사람이 한 번 설치해야 한다고 멈춥니다.
+- **플랫폼(mac · linux · windows):** 처음 붙을 때 `uname -s` 로 확인하고, 안 되면 PowerShell(`[Environment]::OSVersion.Platform`)로 Windows 인지 봅니다(`remote-shell.js` `detectPlatform`, 결과는 기기 `platform`). Windows 는 명령 본문을 표준입력(UTF-8)으로 보내고, 짧은 PowerShell 부트스트랩(`-EncodedCommand`)이 읽어 실행합니다(cmd.exe 명령줄 8191자 제한 회피). 사양 수집 · 1분 지표 · 원격 실행 · 중지 모두 Windows 판(PowerShell)이 따로 있습니다.
+  - **Windows 지표:** CPU 사용률(`Win32_Processor.LoadPercentage`), 메모리, 페이지 파일(스왑), 홈 드라이브 사용률, NVIDIA GPU, 프로세스 목록(`Win32_Process`). Windows 에는 load 평균이 없어 CPU 사용률 × 코어로 대신하고, 프로세스별 CPU 는 재지 않아 0 으로 나옵니다(메모리는 나옴).
+  - **Windows 원격 실행:** rsync 대신 `tar` 로 묶어 SSH 로 보내 `tar.exe`(Windows 10 이상 기본)로 풉니다 — `--delete` 가 없어 메인에서 지운 파일은 기기에 남습니다. 명령은 PowerShell 문법으로, 작업 폴더의 `.aw-cmd.ps1` 에 적어 `powershell -File … aw-job:<프로젝트>/<KEY>/<id>` 로 돌리고, 중지는 그 태그가 붙은 프로세스를 `taskkill /T /F` 합니다. 기기 OpenSSH 기본 셸이 cmd.exe(기본값)여야 동기화가 됩니다.
+  - **Windows 준비(사람이 한 번):** 「설정 → 선택적 기능」에서 OpenSSH 서버 설치 · 시작, 메인 디바이스 공개키를 `C:\Users\<계정>\.ssh\authorized_keys`(관리자 계정은 `C:\ProgramData\ssh\administrators_authorized_keys`)에 넣기.
+- **프로젝트별 설치(LLM 셋업):** [실행 장비] 화면 기기 카드의 「프로젝트 설치」 표에서 활성 프로젝트마다 **[설치]**(다시 설치) 버튼을 누르거나 **[모든 프로젝트 설치]** 를 누릅니다. 지문을 신뢰해 처음 연결될 때도 모든 활성 프로젝트 설치가 저절로 돕니다.
+  - **방식:** 메인 디바이스에서 `claude -p`(모델 `DEVICE_SETUP_MODEL`, 기본 `claude-sonnet-5-5`)를 띄우고 도구를 `Bash(device-shell:*)` 하나로 묶습니다. 에이전트는 `bin/device-shell -- '<명령>'`(여러 줄은 `device-shell - <<'EOF'`)으로만 그 기기에서 명령을 돌려, 프로젝트 레포 도구(합계)와 레포 메모를 보고 OS 에 맞게 설치합니다 — Windows 는 scoop(사용자 범위) · `winget --scope user`, macOS 는 Homebrew, Linux 는 `sudo -n` 이 되면 apt/dnf 아니면 `~/.local` 아래. 경로 · 환경 변수는 `~/autopilot-worker/tools/env.sh`(Windows `env.ps1`)에 적습니다. 비밀번호 · UAC · sudo 비밀번호가 필요한 일은 하지 않고 「사람이 할 일」로 남깁니다(예: Docker Desktop 설치). 마지막 줄 `@@result {tools, manual, notes}` 로 도구별 결과를 냅니다. 사람이 읽는 전사와 `device-shell` 명령 · 출력이 설치 로그에 함께 쌓입니다(제한 90분).
+  - **대체 경로(brew 레시피):** LLM 셋업이 결과를 내지 못하면(claude 실패 · 시간 초과 · `@@result` 없음) macOS 기기는 아래 고정 레시피로 다시 설치합니다. Windows · Linux 는 실패로 남습니다. `DEVICE_SETUP_LLM=0` 으로 서버를 띄우면 LLM 셋업을 끄고 macOS 레시피만 씁니다.
+  - **`device-shell` · `/api/devices/:id/exec`:** 기기 플랫폼 셸(mac · linux sh, windows PowerShell)에 명령을 넣어 출력을 흘리고 `@@exit <코드>` 로 끝납니다. 메인 디바이스 안(루프백)에서 온 요청만 받습니다. 제한 기본 20분(최대 60분).
+  - **macOS 고정 레시피(대체 경로, Homebrew, sudo 없음):** 그 프로젝트 레포들의 도구를 합쳐 `toolchain.js` `macInstallScript` 로 스크립트를 만들어 `ssh … bash -s` 로 돌립니다 — node@<주 버전>(+ corepack 으로 pnpm · yarn) · go(정확한 버전은 `go.mod` toolchain 으로 go 가 받음) · openjdk@<버전>(버전마다) + maven · uv + `uv python install <버전>` · docker CLI + compose + buildx + **colima**(`colima start`, `brew services` 로 재부팅 후에도) · android-commandlinetools + sdkmanager(platform · build-tools) · cocoapods · Xcode 는 있는지만 확인. Playwright 브라우저는 레포마다 실행 때 `npx playwright install` 로 받고, dotnet 은 관리자 비밀번호가 필요해 건너뜁니다. 이미 깔린 것은 그대로 둡니다. Homebrew 가 없으면 사람이 한 번 설치해야 한다고 멈춥니다.
   - **운용 가능 / 설치 필요:** 기기 카드(실행 장비 화면)와 대시보드 「오토파일럿 부하」의 기기 탭 위에, 지금 사양(능력 `tool:*`) 기준으로 그 프로젝트 레포 도구를 모두 갖춘 프로젝트는 「운용 가능」, 아니면 「설치 필요 · 부족 도구」와 **[설치]** 버튼을 보여 줍니다. 레포 분석 결과가 없는 프로젝트는 「분석 전」이라 설치 버튼이 꺼집니다. 설치 기록이 아니라 사양 기준이라, 사람이 직접 깔아도 다음 사양 수집 뒤 「운용 가능」으로 바뀝니다.
   - **경로:** 링크는 `~/autopilot-worker/tools/bin`, `JAVA_HOME` · `ANDROID_HOME` 등은 `~/autopilot-worker/tools/env.sh` 에 적고, 원격 실행과 사양 수집이 이 파일을 읽습니다.
   - **기록:** 기기 · 프로젝트별 상태(대기 · 설치 중 · 완료 · 일부 실패 · 실패), 도구별 결과(✓ · ✗ · –)와 로그(`repos/.state/devices/setup/<기기>--<프로젝트>.log`, 최근 400KB). 같은 기기는 한 번에 한 프로젝트씩. 끝나면 사양을 다시 모아 `tool:go` · `tool:docker` · `tool:mvn` 같은 능력이 갱신됩니다. macOS 기기만 지원합니다.
 - **카드 레포 도구 → 배정 조건:** `/api/devices/pick` 은 카드의 `repo_<이름>` 라벨 레포(없으면 프로젝트 전체)의 도구를 `tool:*` 능력(`needs`)으로 바꿔, 기기를 쓰기로 했을 때 그 도구를 갖춘 기기만 고릅니다. pnpm · yarn 은 레포 `packageManager` 버전을 corepack 이 받으므로 `tool:corepack` 으로 봅니다. `needs` 는 기기를 쓸 이유는 아니라서 「카드 조건이 있을 때만」 정책에서는 조건이 없는 카드를 이 맥에 둡니다.
 - **상태:** `host-key-pending`(지문 확인 필요) · `online` · `offline` · `auth-failed`(키 인증 실패) · `host-key-changed`.
 - **기록:** `repos/.state/devices/devices.json`(커밋되지 않음). 비밀번호 · 토큰은 저장하지 않습니다.
-- Windows 기기는 아직 사양 수집을 지원하지 않습니다(다음 단계에서 PowerShell 판 추가).
 
 ## 8. 인증 구조
 
@@ -1176,6 +1183,7 @@ loop-work/                     # (= 저장소 루트)
 ├─ LOOP-GUIDE.md               # 루프 사용 가이드
 ├─ run-jira-agent.sh          # 카드 1개 처리 (plan/build)
 ├─ bin/remote-run              # 작업 폴더를 실행 장비로 동기화하고 그 기기에서 명령 실행(대시보드 API 사용)
+├─ bin/device-shell            # 실행 장비 플랫폼 셸에서 명령 하나 실행(LLM 기기 셋업이 씀)
 ├─ run-review.sh               # 카드의 build PR 자동 리뷰 (review)
 ├─ run-review-loop.sh          # 한 PR 을 승인될 때까지 '반영→재리뷰' 반복 (대시보드 '승인까지 루프')
 ├─ detect-cards.sh             # 대상 카드 탐지 (plan/build/review)
@@ -1210,6 +1218,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ console.js               # 오토파일럿 콘솔 허브 · 엔진 어댑터 · Claude 로컬 세션 목록 · 연동 규격(manifest)
    ├─ console-routes.js        # 콘솔 HTTP 라우트(/console · /api/console/*)
    ├─ devices.js               # 실행 장비: SSH 기기 등록 · 호스트 키 확인 · 사양 수집 · /api/devices
+   ├─ remote-shell.js          # 플랫폼 판별 · PowerShell 부트스트랩 · Windows 사양/지표/실행/중지/tar 동기화
    ├─ toolchain.js             # 레포 도구 감지(규칙) · LLM 분석 프롬프트/해석 · macOS 설치 스크립트 생성
    ├─ project-toolchains.js    # 프로젝트 레포별 도구 분석 대기열 · toolchains 저장 · 합계
    ├─ device-setup.js          # 실행 장비 프로젝트별 설치(ssh) · 기록 · /api/devices/:id/setup

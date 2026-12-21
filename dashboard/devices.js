@@ -3,6 +3,7 @@
 const fs = require("fs");
 const monitorLib = require("./lib-monitor");
 const { groupRemoteJobs } = require("./device-jobs");
+const RS = require("./remote-shell");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
@@ -151,7 +152,7 @@ function parseMetrics(text, at) {
 // 수집에 쓴 셸(sh -s)과 그 자식은 기타에서도 뺀다.
 function buildLoad(text, m) {
   const procs = monitorLib.parsePs(splitPs(text)[1]);
-  const shells = new Set(procs.filter((p) => /^sh -s$/.test(p.cmd.trim())).map((p) => p.pid));
+  const shells = new Set(procs.filter((p) => /^sh -s$/.test(p.cmd.trim()) || p.cmd.includes(RS.PS_MARK)).map((p) => p.pid));
   const mine = procs.filter((p) => !shells.has(p.pid) && !shells.has(p.ppid));
   const { jobs, rest } = groupRemoteJobs(mine);
   const local = monitorLib.groupProcesses(rest);
@@ -320,10 +321,15 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     const d = find(id);
     if (!d) throw err(404, "기기를 찾을 수 없습니다");
     if (!d.hostKeys) throw err(409, "호스트 키를 먼저 확인해야 합니다");
-    const r = await exec("ssh", sshArgs(d, knownHosts, ["-T"]).concat(["sh", "-s"]), { input: PROBE_SCRIPT, timeout: 60000 });
+    if (!d.platform) {
+      const det = await RS.detectPlatform(exec, sshArgs(d, knownHosts, ["-T"]));
+      if (det.platform) { d.platform = det.platform; save(); }
+    }
+    const win = RS.isWindows(d);
+    const r = await exec("ssh", sshArgs(d, knownHosts, ["-T"]).concat(RS.shellArgs(d)), { input: win ? RS.PROBE_PS1 : PROBE_SCRIPT, timeout: 90000 });
     d.lastProbeAt = now();
     const specs = r.code === 0 ? parseProbe(r.stdout) : null;
-    if (specs) { d.specs = specs; d.status = "online"; d.lastError = ""; d.lastOkAt = d.lastProbeAt; }
+    if (specs) { d.specs = specs; d.status = "online"; d.lastError = ""; d.lastOkAt = d.lastProbeAt; if (!d.platform) d.platform = specs.os; }
     else {
       const msg = (r.stderr || r.stdout || "").trim().split("\n").slice(-3).join(" / ");
       d.status = /Host key verification failed|REMOTE HOST IDENTIFICATION/i.test(msg) ? "host-key-changed"
@@ -359,7 +365,7 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     const d = find(id);
     if (!d || !d.hostKeys) return null;
     const at = now();
-    const r = await exec("ssh", sshArgs(d, knownHosts, ["-T"]).concat(["sh", "-s"]), { input: METRICS_SCRIPT, timeout: 20000 });
+    const r = await exec("ssh", sshArgs(d, knownHosts, ["-T"]).concat(RS.shellArgs(d)), { input: RS.isWindows(d) ? RS.METRICS_PS1 : METRICS_SCRIPT, timeout: RS.isWindows(d) ? 40000 : 20000 });
     const m = r.code === 0 ? parseMetrics(r.stdout, at) : null;
     if (m) {
       const ld = buildLoad(r.stdout, m);
