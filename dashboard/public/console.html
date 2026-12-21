@@ -19,7 +19,8 @@
   select, textarea, button { font:inherit; color:var(--ink); }
   select { padding:7px 10px; border:1px solid var(--line2); border-radius:8px; background:var(--card2); max-width:100%; font-size:14px; }
   textarea { width:100%; min-height:96px; padding:10px; border:1px solid var(--line2); border-radius:8px; background:var(--card2); resize:vertical; }
-  select:focus, textarea:focus { outline:none; border-color:#818cf8; }
+  input[type=text] { font:inherit; color:var(--ink); padding:7px 10px; border:1px solid var(--line2); border-radius:8px; background:var(--card2); font-size:14px; }
+  select:focus, textarea:focus, input[type=text]:focus { outline:none; border-color:#818cf8; }
   textarea::placeholder { color:#64748b; }
   button { padding:7px 14px; border-radius:8px; border:0; background:#334155; color:#fff; cursor:pointer; font-weight:500; font-size:13px; transition:background .15s; }
   button:hover:not(:disabled) { background:#475569; }
@@ -61,21 +62,16 @@
   <h1>오토파일럿 콘솔</h1>
   <nav class="topnav"><a href="/">홈</a><a href="/#loops">루프 제어</a><a href="/#sentry">Sentry 자동 처리</a><a href="/#projects">프로젝트</a><a href="/#active">활성화된 작업</a><a href="/#history">처리 이력</a><a href="/#logs">실시간 로그</a><span class="sep"></span><a class="on" href="/console">콘솔</a><a href="/devices">실행 장비</a></nav>
   <header>
-    <label for="console-session">세션</label>
-    <select id="console-session" class="grow" aria-label="세션 선택"></select>
+    <label for="console-session">이름</label>
+    <select id="console-session" class="grow" aria-label="이름 선택"></select>
     <label for="console-backend">엔진</label>
     <select id="console-backend" aria-label="엔진 선택"></select>
-    <button id="console-new" type="button">새 대화</button>
+    <input id="console-new-name" type="text" maxlength="40" placeholder="새 이름" aria-label="새 이름" style="width:150px">
+    <button id="console-new" type="button">+ 새 이름</button>
   </header>
 
-  <div class="hint">지금 대화: <strong id="console-current">불러오는 중…</strong></div>
-  <div class="hint" id="console-tidy">
-    <button id="console-archive" type="button">이 대화 보관</button>
-    <button id="console-archive-done" type="button">끝난 대화 모두 보관</button>
-    <label><input id="console-show-archived" type="checkbox"> 보관함 보기</label>
-    <span id="console-tidy-note"></span>
-  </div>
-  <div id="console-warning" class="card warnbox" hidden></div>
+  <div class="hint">지금 이름: <strong id="console-current">불러오는 중…</strong> — 같은 이름으로 보내면 같은 세션을 이어 써서 앞 대화를 기억합니다. 기록은 계속 남습니다.</div>
+  <div class="hint" id="console-refs"></div>
 
   <section class="card" aria-label="명령 입력">
     <label for="console-input">명령 입력</label>
@@ -110,7 +106,7 @@
   </details>
 
   <details id="console-history" class="card">
-    <summary>이전 요청 (<span id="console-history-count">0</span>)</summary>
+    <summary>이 이름의 이전 요청 (<span id="console-history-count">0</span>)</summary>
     <div id="console-history-list"></div>
   </details>
 </main>
@@ -130,12 +126,12 @@
   const fmtTime = (iso) => iso ? new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "-";
   const fmtDur = (ms) => { if (!(ms >= 0)) return "-"; const s = Math.floor(ms / 1000); return s < 60 ? `${s}초` : `${Math.floor(s / 60)}분 ${s % 60}초`; };
 
-  const state = { conv: null, turns: [], current: null, es: null, timer: null, lastText: "" };
+  const state = { name: "", group: null, names: [], turns: [], current: null, es: null, timer: null, lastText: "" };
 
-  function setUrl(convId) {
+  function setUrl(name) {
     const u = new URL(location.href);
-    u.searchParams.delete("session"); u.searchParams.delete("token");
-    if (convId) u.searchParams.set("c", convId); else u.searchParams.delete("c");
+    for (const k of ["session", "token", "c"]) u.searchParams.delete(k);
+    if (name) u.searchParams.set("name", name); else u.searchParams.delete("name");
     history.replaceState(null, "", u.pathname + (u.search || ""));
   }
 
@@ -149,7 +145,7 @@
     const running = st === "running";
     $("console-send").disabled = running;
     $("console-cancel").disabled = !running;
-    $("console-backend").disabled = !!(state.conv && state.conv.turns);
+    $("console-backend").disabled = !!state.group;
     $("console-request").hidden = !t; $("console-request").textContent = t ? `요청: ${t.text}` : "";
     setAnswer(!t ? "(아직 보낸 명령이 없습니다)" : (t.answer || (running ? "(실행 중입니다 — 답이 오면 여기에 표시됩니다)" : "(답 없음)")), t && !running ? t : null);
     const failed = st === "failed" || st === "canceled";
@@ -217,93 +213,56 @@
     es.addEventListener("event", (m) => { const d = JSON.parse(m.data); if (d.event) addLog(d.event); });
     es.addEventListener("answer", (m) => { const d = JSON.parse(m.data); if (state.current && state.current.id === turnId) { state.current.answer = d.text; setAnswer(d.text || "(답 없음)", null); } });
     es.addEventListener("status", (m) => { const d = JSON.parse(m.data); if (d.turn) replaceTurn(d.turn); });
-    es.addEventListener("end", () => { es.close(); state.es = null; if (state.conv) loadConversation(state.conv.id, { keepLog: true }); });
-    es.onerror = () => { es.close(); state.es = null; setTimeout(() => state.conv && loadConversation(state.conv.id), 2000); };
+    es.addEventListener("end", () => { es.close(); state.es = null; if (state.name) openName(state.name, { keepLog: true }); });
+    es.onerror = () => { es.close(); state.es = null; setTimeout(() => state.name && openName(state.name), 2000); };
   }
 
   function replaceTurn(t) {
     const i = state.turns.findIndex((x) => x.id === t.id);
     if (i >= 0) state.turns[i] = { ...state.turns[i], ...t }; else state.turns.push(t);
     if (!state.current || state.current.id === t.id) renderTurn(state.turns[i >= 0 ? i : state.turns.length - 1]);
-    if (t.status !== "running") {
-      if (state.conv) $("console-current").textContent = `${state.conv.title} · ${t.statusLabel} · 대화 ID ${state.conv.id}`;
-      loadSessions().catch(() => {});
-    }
+    if (t.status !== "running") loadNames().catch(() => {});
   }
 
-  async function loadConversation(id, { keepLog = false } = {}) {
-    const j = await api("GET", `/api/console/conversations/${encodeURIComponent(id)}?events=1`);
-    state.conv = j.conversation; state.turns = j.turns || [];
-    setUrl(id);
+  // 이름 갈래 열기 — 그 이름의 최근 요청 · 답을 불러온다. 기록이 없는 새 이름이면 빈 화면.
+  async function openName(name, { keepLog = false } = {}) {
+    state.name = name; setUrl(name);
+    let j = null;
+    try { j = await api("GET", `/api/console/names/${encodeURIComponent(name)}?limit=50&events=1`); } catch { j = null; }
+    state.group = j ? j.name : null;
+    state.turns = j ? (j.turns || []) : [];
     const last = state.turns[state.turns.length - 1] || null;
     renderTurn(last);
     if (!keepLog || !last || last.status !== "running") renderLog(last ? last.events : []);
     renderHistory();
-    $("console-backend").value = state.conv.backend;
     if (last && last.status === "running" && !state.es) follow(last.id);
-    showWarning();
-    await loadSessions();
+    await loadNames();
   }
 
-  function newConversation() {
-    if (state.es) { state.es.close(); state.es = null; }
-    state.conv = null; state.turns = [];
-    setUrl("");
-    renderTurn(null); renderLog([]); renderHistory();
-    $("console-backend").disabled = false;
-    showWarning();
-    loadSessions();
-    $("console-input").focus();
+  async function loadNames() {
+    const j = await api("GET", "/api/console/names");
+    state.names = j.names || [];
+    state.defaultName = j.defaultName;
+    renderNames();
   }
-
-  let sessionsCache = [];
-  async function loadSessions() {
-    // 대화 목록은 바로, 로컬 세션 목록은 늦게 와도 되게 — 먼저 그리고 세션이 오면 한 번 더 그린다.
-    const cv = await api("GET", "/api/console/conversations?archived=all");
-    if (!sessionsLoading) {
-      sessionsLoading = api("GET", "/api/console/sessions").then((ss) => { sessionsCache = ss.sessions || []; }).catch(() => {}).finally(() => { sessionsLoading = null; renderSessions(cv); });
-    }
-    renderSessions(cv);
-  }
-  let sessionsLoading = null;
-  function renderSessions(cv) {
+  function renderNames() {
     const sel = $("console-session"); sel.innerHTML = "";
-    const add = (parent, value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; parent.appendChild(o); return o; };
-    add(sel, "", "(새 대화)");
-    const all = cv.conversations || [];
-    const showArchived = $("console-show-archived").checked;
-    const curId = state.conv && state.conv.id;
-    const g1 = document.createElement("optgroup"); g1.label = "콘솔 대화";
-    for (const c of all) if (!c.archived || c.id === curId) add(g1, "c:" + c.id, `${c.title} · ${fmtTime(c.updatedAt)} · ${c.statusLabel}${c.archived ? " · 보관됨" : ""}`);
-    if (g1.children.length) sel.appendChild(g1);
-    const archived = all.filter((c) => c.archived && c.id !== curId);
-    if (showArchived && archived.length) {
-      const g3 = document.createElement("optgroup"); g3.label = `보관함(${archived.length})`;
-      for (const c of archived) add(g3, "c:" + c.id, `${c.title} · ${fmtTime(c.updatedAt)} · ${c.statusLabel} · 보관됨`);
-      sel.appendChild(g3);
-    }
-    const live = all.filter((c) => !c.archived);
-    $("console-tidy-note").textContent = `대화 ${live.length}개 · 보관함 ${all.length - live.length}개`;
-    const g2 = document.createElement("optgroup"); g2.label = "Claude 로컬 세션(이어받기)";
-    for (const s of sessionsCache) { if (s.conversation) continue; add(g2, "s:" + s.id, `${s.title} · ${fmtTime(s.mtime)}${s.busy ? " · 사용 중일 수 있음" : ""}`); }
-    if (g2.children.length) sel.appendChild(g2);
-    sel.value = state.conv ? "c:" + state.conv.id : "";
-    const cur = state.conv && all.find((c) => c.id === state.conv.id);
-    $("console-current").textContent = cur ? `${cur.title} · ${cur.statusLabel}${cur.archived ? " · 보관됨" : ""} · 대화 ID ${cur.id}` : "새 대화";
-    $("console-archive").disabled = !cur || cur.status === "running";
-    $("console-archive").textContent = cur && cur.archived ? "보관 해제" : "이 대화 보관";
-    sel.setAttribute("aria-label", "세션 선택 — 지금: " + $("console-current").textContent);
+    const add = (value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; sel.appendChild(o); return o; };
+    const list = state.names.slice();
+    if (state.name && !list.some((g) => g.name === state.name)) list.unshift({ name: state.name, turns: 0, updatedAt: "", statusLabel: "새 이름" });
+    for (const g of list) add(g.name, `${g.name} · 요청 ${g.turns}개${g.updatedAt ? ` · ${fmtTime(g.updatedAt)}` : ""} · ${g.statusLabel}`);
+    sel.value = state.name;
+    const cur = list.find((g) => g.name === state.name);
+    $("console-current").textContent = cur ? `${cur.name} · ${cur.statusLabel} · 요청 ${cur.turns}개` : "(이름을 고르거나 새 이름을 만드세요)";
+    sel.setAttribute("aria-label", "이름 선택 — 지금: " + $("console-current").textContent);
   }
 
-  function showWarning() {
-    const w = $("console-warning");
-    const c = state.conv;
-    if (!c || !c.sessionId) { w.hidden = true; return; }
-    const s = sessionsCache.find((x) => x.id === c.sessionId);
-    if (s && s.busy && !(state.current && state.current.status === "running")) {
-      w.hidden = false;
-      w.textContent = "이 세션은 최근 2분 안에 다른 곳(터미널 등)에서 쓰였습니다. 같은 세션에 동시에 명령하면 대화 기록이 섞일 수 있습니다.";
-    } else w.hidden = true;
+  async function loadRefs() {
+    try {
+      const j = await api("GET", "/api/console/refs");
+      const ok = (j.refs || []).filter((r) => r.ok);
+      $("console-refs").textContent = ok.length ? `레포 코드 참조(읽기 전용, 10분마다 최신): ${ok.map((r) => r.name).join(" · ")}` : "레포 참조 클론 준비 중…";
+    } catch {}
   }
 
   async function loadBackends() {
@@ -318,12 +277,13 @@
     if (!text) { $("console-input").focus(); return; }
     $("console-send").disabled = true;
     try {
-      const body = { text };
-      if (state.conv) body.conversation = state.conv.id; else body.backend = $("console-backend").value || "claude";
+      if (!state.name) throw new Error("이름을 먼저 고르거나 만드세요");
+      const body = { text, name: state.name };
+      if (!state.group) body.backend = $("console-backend").value || "claude";
       const j = await api("POST", "/api/console/send", body);
       $("console-input").value = "";
       state.lastText = text;
-      await loadConversation(j.conversation);
+      await openName(j.name || state.name);
       follow(j.turn.id);
     } catch (e) {
       $("console-send").disabled = false;
@@ -339,41 +299,30 @@
     try { await api("POST", `/api/console/turns/${encodeURIComponent(state.current.id)}/cancel`); } catch (e) { alertBox(e.message); }
   });
   $("console-retry").addEventListener("click", () => { if (state.current) send(state.current.text); });
-  $("console-new").addEventListener("click", newConversation);
-  $("console-show-archived").addEventListener("change", () => loadSessions().catch((e) => alertBox(e.message)));
-  $("console-archive").addEventListener("click", async () => {
-    if (!state.conv) return;
-    const un = $("console-archive").textContent === "보관 해제";
-    try {
-      await api("POST", `/api/console/conversations/${encodeURIComponent(state.conv.id)}/archive`, { archived: !un });
-      if (un) await loadSessions(); else newConversation();
-    } catch (e) { alertBox(e.message); }
-  });
-  $("console-archive-done").addEventListener("click", async () => {
-    try {
-      const j = await api("POST", "/api/console/archive-done", { keep: state.conv ? [state.conv.id] : [] });
-      await loadSessions();
-      $("console-tidy-note").textContent += ` — 방금 ${j.archived}개 보관`;
-    } catch (e) { alertBox(e.message); }
-  });
-  $("console-session").addEventListener("change", async (e) => {
-    const v = e.target.value;
-    if (!v) return newConversation();
-    if (v.startsWith("c:")) return loadConversation(v.slice(2));
-    if (v.startsWith("s:")) {
-      try { const j = await api("POST", "/api/console/conversations", { session: v.slice(2) }); await loadConversation(j.conversation.id); }
-      catch (err) { alertBox(err.message); }
-    }
+  const newName = () => {
+    const v = $("console-new-name").value.replace(/\s+/g, " ").trim().slice(0, 40);
+    if (!v) { $("console-new-name").focus(); return; }
+    $("console-new-name").value = "";
+    if (state.es) { state.es.close(); state.es = null; }
+    openName(v).then(() => $("console-input").focus()).catch((e) => alertBox(e.message));
+  };
+  $("console-new").addEventListener("click", newName);
+  $("console-new-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); newName(); } });
+  $("console-session").addEventListener("change", (e) => {
+    if (state.es) { state.es.close(); state.es = null; }
+    openName(e.target.value).catch((err) => alertBox(err.message));
   });
   function alertBox(msg) { $("console-error").hidden = false; $("console-error").textContent = msg; }
 
   (async () => {
     try {
       await loadBackends();
-      if (qs.get("c")) await loadConversation(qs.get("c"));
-      else if (qs.get("session")) { const j = await api("POST", "/api/console/conversations", { session: qs.get("session") }); await loadConversation(j.conversation.id); }
-      else { renderTurn(null); $("console-current").textContent = "새 대화"; await loadSessions(); }
-    } catch (e) { alertBox(`불러오지 못했습니다: ${e.message}`); try { await loadSessions(); } catch {} }
+      loadRefs(); setInterval(loadRefs, 60000);
+      await loadNames();
+      const want = (qs.get("name") || "").trim();
+      const first = want || (state.names[0] && state.names[0].name) || state.defaultName || "muse";
+      await openName(first);
+    } catch (e) { alertBox(`불러오지 못했습니다: ${e.message}`); }
   })();
 })();
 </script>

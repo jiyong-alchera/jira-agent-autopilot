@@ -3,7 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const C = require("./console");
 
-const MANIFEST_VERSION = "1.3";
+const MANIFEST_VERSION = "2.0";
 const WAIT_MAX_S = 600;
 
 function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, baseUrl = "" }) {
@@ -49,6 +49,15 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
     } catch (e) { sendErr(res, e); }
   });
 
+  // 이름 갈래 목록과 이름별 기록(그 이름의 모든 요청 · 답, 시간순)
+  app.get("/api/console/names", (req, res) => res.json({ ok: true, defaultName: hub.defaultName(), names: hub.listNames() }));
+  app.get("/api/console/names/:name", (req, res) => {
+    const name = C.normName(req.params.name);
+    const g = hub.listNames().find((x) => x.name === name);
+    if (!g) return res.status(404).json({ ok: false, message: `이 이름의 기록이 없습니다: ${name}` });
+    const limit = Math.max(0, Math.min(500, parseInt(req.query.limit, 10) || 50));
+    res.json({ ok: true, name: g, turns: hub.nameHistory(name, { limit, withEvents: req.query.events === "1" }) });
+  });
   app.get("/api/console/conversations", (req, res) => {
     const q = req.query.archived;
     const archived = req.query.all === "1" || q === "all" ? "all" : q === "1";
@@ -88,11 +97,11 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
   app.post("/api/console/send", async (req, res) => {
     try {
       const b = req.body || {};
-      const r = hub.send({ conversationId: b.conversation || b.conversationId || "", backend: b.backend || "", sessionId: b.session || b.sessionId || "", cwd: b.cwd || "", text: b.text });
+      const r = hub.send({ name: b.name || req.query.name || "", conversationId: b.conversation || b.conversationId || "", backend: b.backend || "", sessionId: b.session || b.sessionId || "", cwd: b.cwd || "", text: b.text });
       const w = waitSec(b.wait != null ? b.wait : req.query.wait);
       const turn = w ? await hub.waitTurn(r.turn.id, w * 1000) : hub.getTurn(r.turn.id).turn;
       if (wantsText(req)) return res.type("text/plain; charset=utf-8").send(C.turnAsText(turn));
-      res.json({ ok: true, conversation: r.conversation.id, turn: hub.publicTurn(turn) });
+      res.json({ ok: true, name: r.conversation.name, conversation: r.conversation.id, turn: hub.publicTurn(turn) });
     } catch (e) { sendErr(res, e); }
   });
 
@@ -128,13 +137,13 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
   });
 }
 
-function createConsole({ scriptsDir, stateDir, env = process.env }) {
+function createConsole({ scriptsDir, stateDir, env = process.env, refs = null }) {
   const guidePath = path.join(__dirname, "console-guide.md");
   const guide = fs.existsSync(guidePath) ? fs.readFileSync(guidePath, "utf8") : "";
   const adapters = [C.makeClaudeAdapter({ bin: env.CONSOLE_CLAUDE_BIN || "claude" }), C.makeCommandAdapter({ command: env.CONSOLE_COMMAND || "" })];
   const sessionsOpts = { cwdPrefix: scriptsDir };
   const hub = new C.ConsoleHub({
-    stateDir, adapters, guide, defaultCwd: scriptsDir, env,
+    stateDir, adapters, guide, defaultCwd: scriptsDir, env, refs,
     sessionLookup: (id) => C.findLocalSession(id, sessionsOpts),
   });
   return { hub, sessionsOpts };

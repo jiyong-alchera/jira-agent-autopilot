@@ -2512,7 +2512,19 @@ app.post("/api/cleanup/run", async (req, res) => {
 
 // 오토파일럿 콘솔 — 대화로 오토파일럿을 제어(사람·에이전트 앱 공용). 규격: GET /api/console/manifest
 const consoleRoutes = require("./console-routes");
-const consoleApp = consoleRoutes.createConsole({ scriptsDir: SCRIPTS_DIR, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "console") });
+// 콘솔이 읽을 레포 참조 클론(활성 프로젝트 레포, 읽기 전용) — repos/.ref/<repo>, 10분마다 최신으로
+const consoleRefs = require("./console-refs").createRefs({
+  baseDir: path.join(SCRIPTS_DIR, "repos", ".ref"),
+  listRepos: () => listProjects().filter(projectEnabled).flatMap((p) => {
+    const cred = getProjectCreds(p.id) || {};
+    return (p.repos || []).filter((r) => r && r.url).map((r) => ({ project: p.id, name: r.name, url: r.url, branch: r.baseBranch || "", token: cred.githubToken || "" }));
+  }),
+  log: (m) => console.log(m),
+});
+consoleRefs.start();
+const consoleApp = consoleRoutes.createConsole({ scriptsDir: SCRIPTS_DIR, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "console"), refs: () => consoleRefs.forConsole() });
+app.get("/api/console/refs", (req, res) => res.json({ ok: true, refs: consoleRefs.list() }));
+app.post("/api/console/refs/sync", (req, res) => { consoleRefs.syncAll().catch(() => {}); res.json({ ok: true, message: "참조 클론을 최신으로 맞추는 중입니다" }); });
 consoleRoutes.mountConsole(app, { hub: consoleApp.hub, publicDir: path.join(ROOT, "public"), token: CONSOLE_TOKEN, sessionsOpts: consoleApp.sessionsOpts });
 // 끝난 콘솔 대화 자동 보관 — 마지막 활동 후 CONSOLE_AUTO_ARCHIVE_HOURS 시간(기본 6, 0=끔). 최근 30분 안에 열어 본 대화는 건너뛴다.
 {

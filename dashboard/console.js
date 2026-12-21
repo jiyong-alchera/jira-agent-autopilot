@@ -83,9 +83,10 @@ function makeClaudeAdapter(opts = {}) {
     label: "Claude Code",
     supportsResume: true,
     available(envPath) { return findBin(bin, envPath) ? { ok: true } : { ok: false, reason: `${bin} 실행 파일을 찾을 수 없습니다` }; },
-    command({ text, sessionId, guide, model }) {
+    command({ text, sessionId, guide, model, addDirs = [] }) {
       const args = ["-p", "--output-format", "stream-json", "--verbose"];
       if (sessionId) args.push("--resume", sessionId);
+      for (const d of addDirs) args.push("--add-dir", d);
       if (model) args.push("--model", model);
       if (guide) args.push("--append-system-prompt", guide);
       return { bin, args, stdin: text };
@@ -204,8 +205,16 @@ function findLocalSession(id, { projectsRoot = path.join(os.homedir(), ".claude"
 }
 
 // ----- 대화·실행 관리 -----
+// 이름 = 콘솔 대화 갈래. 같은 이름으로 보내면 그 이름의 세션을 이어 쓴다. 이름 없이 온 외부 요청은 기본 이름(muse)으로.
+const DEFAULT_NAME = "muse";
+function normName(n) {
+  const v = String(n == null ? "" : n).replace(/[\u0000-\u001f/\\]/g, "").replace(/\s+/g, " ").trim().slice(0, 40);
+  return v;
+}
+
 class ConsoleHub {
-  constructor({ stateDir, adapters = [], spawnFn = spawn, guide = "", defaultCwd = process.cwd(), env = process.env, now = () => Date.now(), sessionLookup = null } = {}) {
+  constructor({ stateDir, adapters = [], spawnFn = spawn, guide = "", defaultCwd = process.cwd(), env = process.env, now = () => Date.now(), sessionLookup = null, refs = null } = {}) {
+    this.refs = refs;            // () → {dirs:[], guide:""} — 콘솔 에이전트가 읽을 레포 참조 클론
     this.stateDir = stateDir;
     this.adapters = new Map(adapters.map((a) => [a.id, a]));
     this.spawnFn = spawnFn;
@@ -223,6 +232,36 @@ class ConsoleHub {
 
   iso() { return new Date(this.now()).toISOString(); }
 
+  defaultName() { return normName(this.env.CONSOLE_DEFAULT_NAME) || DEFAULT_NAME; }
+
+  // 이름 갈래의 가장 최근 대화(이어 쓸 세션)
+  latestByName(name) {
+    let best = null;
+    for (const c of this.convs.values()) if (c.name === name && (!best || String(c.updatedAt) > String(best.updatedAt))) best = c;
+    return best;
+  }
+
+  listNames() {
+    const by = new Map();
+    for (const c of this.convs.values()) {
+      const g = by.get(c.name) || { name: c.name, conversations: 0, turns: 0, updatedAt: "", status: "idle", running: false };
+      g.conversations += 1; g.turns += (c.turns || []).length;
+      if (this.isRunning(c)) g.running = true;
+      if (String(c.updatedAt) > g.updatedAt) { g.updatedAt = c.updatedAt; const last = (c.turns || [])[c.turns.length - 1]; g.status = last ? last.status : "idle"; g.latest = c.id; }
+      by.set(c.name, g);
+    }
+    return [...by.values()].map((g) => ({ ...g, status: g.running ? "running" : g.status, statusLabel: STATUS_LABEL[g.running ? "running" : g.status] }))
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  }
+
+  // 이름 갈래의 기록 — 그 이름의 모든 대화 요청을 시간순으로. limit 이면 최근 것만.
+  nameHistory(name, { limit = 0, withEvents = false } = {}) {
+    const turns = [];
+    for (const c of this.convs.values()) if (c.name === name) for (const t of c.turns || []) turns.push({ ...this.publicTurn(t, { withEvents }), conversation: c.id });
+    turns.sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
+    return limit > 0 ? turns.slice(-limit) : turns;
+  }
+
   _load() {
     try { fs.mkdirSync(this.stateDir, { recursive: true }); } catch {}
     let names = [];
@@ -236,6 +275,9 @@ class ConsoleHub {
           this.turnIndex.set(t.id, c.id);
           if (t.status === "running") { t.status = "failed"; t.error = "서버가 다시 시작되어 실행이 끊겼습니다"; t.endedAt = t.endedAt || this.iso(); dirty = true; }
         }
+        // 이름 없는 예전 대화는 기본 이름 갈래로 묶고, 이름 기록은 보관하지 않으므로 보관 표시도 푼다.
+        if (!c.name) { c.name = this.defaultName(); dirty = true; }
+        if (c.archivedAt) { delete c.archivedAt; dirty = true; }
         this.convs.set(c.id, c);
         if (dirty) this._save(c);
       } catch {}
@@ -262,7 +304,7 @@ class ConsoleHub {
   summary(c) {
     const last = (c.turns || [])[c.turns.length - 1];
     return {
-      id: c.id, title: c.title, backend: c.backend, sessionId: c.sessionId || "", cwd: c.cwd,
+      id: c.id, name: c.name || "", title: c.title, backend: c.backend, sessionId: c.sessionId || "", cwd: c.cwd,
       createdAt: c.createdAt, updatedAt: c.updatedAt, turns: (c.turns || []).length,
       status: last ? last.status : "idle", statusLabel: STATUS_LABEL[last ? last.status : "idle"],
       archived: !!c.archivedAt, archivedAt: c.archivedAt || "",
@@ -285,6 +327,7 @@ class ConsoleHub {
   archive(id, on = true) {
     const c = this.convs.get(id);
     if (!c) throw Object.assign(new Error("대화를 찾을 수 없습니다"), { code: 404 });
+    if (on && c.name) throw Object.assign(new Error("이름 기록은 보관하지 않습니다 — 계속 남깁니다"), { code: 400 });
     if (on && this.isRunning(c)) throw Object.assign(new Error("실행 중인 대화는 보관할 수 없습니다"), { code: 409 });
     if (on && !c.archivedAt) c.archivedAt = this.iso();
     if (!on) delete c.archivedAt;
@@ -299,7 +342,7 @@ class ConsoleHub {
     const skip = new Set(keep);
     const ids = [];
     for (const c of this.convs.values()) {
-      if (c.archivedAt || skip.has(c.id) || this.isRunning(c)) continue;
+      if (c.name || c.archivedAt || skip.has(c.id) || this.isRunning(c)) continue;
       if (olderThanMs > 0 && now - Date.parse(c.updatedAt || 0) < olderThanMs) continue;
       if (auto && now - (this.viewedAt.get(c.id) || 0) < viewMs) continue;
       c.archivedAt = this.iso();
@@ -315,7 +358,7 @@ class ConsoleHub {
     if (!(olderThanMs > 0)) return out;
     const now = this.now();
     for (const c of [...this.convs.values()]) {
-      if (!c.archivedAt || this.isRunning(c)) continue;
+      if (c.name || !c.archivedAt || this.isRunning(c)) continue;
       if (now - Date.parse(c.updatedAt || 0) < olderThanMs) continue;
       const p = this.stateDir ? path.join(this.stateDir, `${c.id}.json`) : "";
       try { if (p) out.bytes += fs.statSync(p).size; } catch {}
@@ -335,7 +378,7 @@ class ConsoleHub {
     return null;
   }
 
-  createConversation({ backend = "claude", sessionId = "", cwd = "", title = "" } = {}) {
+  createConversation({ backend = "claude", sessionId = "", cwd = "", title = "", name = "" } = {}) {
     const a = this.adapters.get(backend);
     if (!a) throw Object.assign(new Error(`알 수 없는 엔진: ${backend}`), { code: 400 });
     if (sessionId && !a.supportsResume) throw Object.assign(new Error(`${a.label} 는 기존 세션을 이어받을 수 없습니다`), { code: 400 });
@@ -343,9 +386,9 @@ class ConsoleHub {
     let info = null;
     if (sessionId && this.sessionLookup) { try { info = this.sessionLookup(sessionId); } catch {} }
     const c = {
-      id: newId("c"), backend, sessionId: sessionId || "", adopted: !!sessionId,
+      id: newId("c"), name: normName(name) || this.defaultName(), backend, sessionId: sessionId || "", adopted: !!sessionId,
       cwd: cwd || (info && info.cwd) || this.defaultCwd,
-      title: title || (info && info.title) || "새 대화",
+      title: title || (info && info.title) || normName(name) || "새 대화",
       createdAt: this.iso(), updatedAt: this.iso(), turns: [],
     };
     this.convs.set(c.id, c);
@@ -362,12 +405,19 @@ class ConsoleHub {
     return `[앞선 대화]\n${hist}\n\n[이번 요청]\n${text}`;
   }
 
-  send({ conversationId = "", backend = "", sessionId = "", cwd = "", text = "" } = {}) {
+  send({ conversationId = "", backend = "", sessionId = "", cwd = "", text = "", name = "" } = {}) {
     text = String(text || "").trim();
     if (!text) throw Object.assign(new Error("보낼 내용이 비어 있습니다"), { code: 400 });
     let c = conversationId ? this.convs.get(conversationId) : null;
     if (conversationId && !c) throw Object.assign(new Error(`대화를 찾을 수 없습니다: ${conversationId}`), { code: 404 });
-    if (!c) c = this.createConversation({ backend: backend || "claude", sessionId, cwd });
+    // 대화 ID 가 없으면 이름 갈래로 — 그 이름의 최근 대화(세션)를 이어 쓰고, 처음이면 만든다.
+    if (!c && !sessionId) {
+      const nm = normName(name) || this.defaultName();
+      c = this.latestByName(nm);
+      if (c && backend && c.backend !== backend) c = null;
+      if (!c) c = this.createConversation({ backend: backend || "claude", cwd, name: nm, title: nm });
+    }
+    if (!c) c = this.createConversation({ backend: backend || "claude", sessionId, cwd, name });
     const adapter = this.adapters.get(c.backend);
     if (!adapter) throw Object.assign(new Error(`알 수 없는 엔진: ${c.backend}`), { code: 400 });
     const av = adapter.available(this.env.PATH);
@@ -383,7 +433,10 @@ class ConsoleHub {
     this.turnIndex.set(turn.id, c.id);
     this._save(c);
 
-    const cmd = adapter.command({ text: this._withHistory(c, text, adapter), sessionId: c.sessionId, guide: this.guide, model: this.env.CONSOLE_MODEL || "" });
+    let ref = { dirs: [], guide: "" };
+    try { if (this.refs) ref = this.refs() || ref; } catch {}
+    const guide = [this.guide, ref.guide].filter(Boolean).join("\n\n");
+    const cmd = adapter.command({ text: this._withHistory(c, text, adapter), sessionId: c.sessionId, guide, model: this.env.CONSOLE_MODEL || "", addDirs: ref.dirs || [] });
     const live = { child: null, listeners: new Set(), buf: "", texts: [], canceled: false };
     this.live.set(turn.id, live);
     let child;
@@ -509,10 +562,11 @@ class ConsoleHub {
 // 화면을 보고 조작하는 에이전트 앱(Muse 등)이 기대어도 되는 /console 화면 요소. 바꾸면 manifest 버전을 올린다.
 const UI_CONTRACT = {
   page: "/console",
-  query: { c: "대화 ID — 이 대화를 연다", session: "Claude 로컬 세션 ID — 그 세션을 이어받는 대화를 연다", token: "콘솔 토큰(설정된 경우)" },
+  query: { name: "이름 — 그 이름 갈래를 연다", token: "콘솔 토큰(설정된 경우)" },
   elements: {
-    "#console-session": "세션 선택 목록(이름 · 마지막 활동 시각)",
-    "#console-new": "「새 대화」 버튼",
+    "#console-session": "이름 선택 목록(이름 · 요청 수 · 마지막 활동 시각). 같은 이름은 같은 세션을 이어 쓴다",
+    "#console-new-name": "「새 이름」 글상자 — 이름을 쓰고 「+ 새 이름」을 누르면 그 이름 갈래가 열린다(첫 요청을 보내면 목록에 기록)",
+    "#console-new": "「+ 새 이름」 버튼",
     "#console-input": "「명령 입력」 글상자",
     "#console-send": "「보내기」 버튼 — 실행 중에는 눌리지 않음",
     "#console-cancel": "「중단」 버튼",
@@ -521,16 +575,14 @@ const UI_CONTRACT = {
     "#console-turn-id": "지금 보이는 답의 요청 ID",
     "#console-answer": "최종 답(일반 텍스트, 빈 줄 기준 문단 <p> 로 나뉨). aria-label 에 앞 300자",
     "#console-answer-text": "「답 전체를 텍스트로 열기」 링크 — /console/answer/<요청ID> 읽기 전용 페이지(#answer-body 에 문단 <p>)",
-    "#console-archive": "「이 대화 보관」 버튼 — 지금 대화를 보관함으로(실행 중이면 안 됨)",
-    "#console-archive-done": "「끝난 대화 모두 보관」 버튼",
-    "#console-show-archived": "「보관함 보기」 체크 — 세션 목록에 보관된 대화를 보인다",
     "#console-answer-summary": "답이 40자 이하일 때 「짧은 답 — 최종 답은 「…」 입니다」 문장",
-    "#console-current": "지금 열린 대화: 제목 · 상태 · 대화 ID",
+    "#console-current": "지금 열린 이름: 이름 · 상태 · 요청 수",
     "#console-done-mark": "답 끝 완료 표시 — 「— 완료 · 요청 ID …」",
     "#console-error": "실패 사유(실패했을 때만)",
     "#console-log": "실행 과정 로그(접혀 있음)",
+    "#console-history": "이 이름의 이전 요청 · 답(최근 순)",
   },
-  send: "글상자에 쓰고 「보내기」를 누르거나 Ctrl/⌘+Enter",
+  send: "이름을 고르고 글상자에 쓴 뒤 「보내기」 또는 Ctrl/⌘+Enter. Muse 는 이름 muse 를 쓴다",
   done: "#console-status 의 data-status 가 running 이 아니게 되면 끝",
 };
 
@@ -544,16 +596,14 @@ function manifest({ baseUrl = "", version = "1", backends = [], authRequired = f
     backends,
     ui: UI_CONTRACT,
     http: {
-      send: { method: "POST", path: "/api/console/send", body: { text: "보낼 명령(필수)", conversation: "이어 갈 대화 ID", session: "이어받을 Claude 로컬 세션 ID", backend: "엔진 ID(기본 claude)", wait: "끝날 때까지 기다릴 최대 초(0~600, 기본 0)" }, returns: "{ok, conversation, turn}. ?format=text 면 답 텍스트만" },
+      send: { method: "POST", path: "/api/console/send", body: { text: "보낼 명령(필수)", name: "이름 갈래 — 같은 이름이면 같은 세션을 이어 쓴다(없으면 기본 이름 muse)", backend: "엔진 ID(기본 claude)", wait: "끝날 때까지 기다릴 최대 초(0~600, 기본 0)", conversation: "(예전 방식) 이어 갈 대화 ID" }, returns: "{ok, name, conversation, turn}. ?format=text 면 답 텍스트만" },
+      names: { method: "GET", path: "/api/console/names", returns: "{ok, defaultName, names:[{name, conversations, turns, updatedAt, status, statusLabel, running}]}" },
+      nameHistory: { method: "GET", path: "/api/console/names/:name", query: { limit: "최근 요청 수(기본 50, 최대 500)", events: "1 이면 실행 과정 포함" }, returns: "{ok, name, turns:[…시간순]}" },
       turn: { method: "GET", path: "/api/console/turns/:id", query: { wait: "기다릴 최대 초", format: "text 면 답 텍스트만", events: "1 이면 실행 과정 포함" } },
       stream: { method: "GET", path: "/api/console/turns/:id/stream", returns: "SSE — event: event|answer|status|end" },
       cancel: { method: "POST", path: "/api/console/turns/:id/cancel" },
       conversations: { method: "GET", path: "/api/console/conversations", query: { archived: "1 이면 보관된 대화만, all 이면 전부(기본: 보관 안 된 대화만)" } },
-      archive: { method: "POST", path: "/api/console/conversations/:id/archive", body: { archived: "false 면 보관 해제(기본 true)" } },
-      archiveDone: { method: "POST", path: "/api/console/archive-done", body: { keep: "남길 대화 ID(들)", olderThanHours: "마지막 활동이 이보다 오래된 것만" }, returns: "{ok, archived, ids}" },
       conversation: { method: "GET", path: "/api/console/conversations/:id" },
-      newConversation: { method: "POST", path: "/api/console/conversations", body: { backend: "엔진 ID", session: "이어받을 Claude 로컬 세션 ID" } },
-      sessions: { method: "GET", path: "/api/console/sessions", query: { all: "1 이면 헤드리스 실행 세션까지" } },
       backends: { method: "GET", path: "/api/console/backends" },
     },
     textFormat: "?format=text 응답 첫 줄은 「상태: <상태> · 요청 ID <id>」, 빈 줄 뒤에 답 본문",
@@ -616,6 +666,6 @@ module.exports = {
   parseClaudeStreamLine, splitCommand, findBin,
   makeClaudeAdapter, makeCommandAdapter,
   encodeProjectDir, sessionInfo, listLocalSessions, findLocalSession,
-  ConsoleHub, manifest, turnAsText, checkToken,
+  ConsoleHub, manifest, turnAsText, checkToken, normName, DEFAULT_NAME,
   loadConsoleToken, isProxied, isDirectLocal, checkAccess,
 };

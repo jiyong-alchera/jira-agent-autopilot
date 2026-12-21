@@ -713,15 +713,18 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | GET | `/api/jira/issue/:key/attachment/:id` | 카드 첨부 **프록시**(이미지·문서 등 모든 첨부, 백엔드가 Basic auth 로 Jira 에서 받아 원본 `Content-Type` 그대로 스트리밍). 브라우저가 직접 Jira 인증을 못 하므로 `<img>`/다운로드 링크가 이 경로를 사용 |
 | POST | `/api/jira/issue/:key/comment` | 카드에 답변 코멘트 작성(옵션: `replyTo` 인용 답글, `claude-answered` 라벨 추가) |
 | GET / POST | `/api/env` | env 읽기/쓰기 (`?repo=<name>` 시 repo 전용 env, 없으면 프로젝트 공통; 저장 시 `.bak` 백업) |
-| GET | `/console` | **오토파일럿 콘솔 화면** — 대화로 오토파일럿을 제어하는 단독 페이지(사람·화면 조작형 에이전트 앱 공용). `?c=<대화ID>` · `?session=<Claude 세션ID>` · `?token=`. 요소 ID 규격은 [7.6](#76-오토파일럿-콘솔--대화로-제어-에이전트-앱-연동) |
+| GET | `/console` | **오토파일럿 콘솔 화면** — 대화로 오토파일럿을 제어하는 단독 페이지(사람·화면 조작형 에이전트 앱 공용). `?name=<이름>` · `?token=`. 요소 ID 규격은 [7.6](#76-오토파일럿-콘솔--대화로-제어-에이전트-앱-연동) |
 | GET | `/console/answer/:id` | 끝난 답 하나를 읽기 전용 HTML 로(문단 `<p>`, `#answer-body`) — 일반 텍스트 응답을 못 읽는 화면 조작형 에이전트용 |
 | GET | `/api/console/manifest` | 콘솔 **연동 규격**(JSON) — 화면 요소 ID(`ui`)·HTTP 규격(`http`)·엔진 목록·인증 방식. 새 에이전트 앱은 이것만 읽고 붙는다. 규격을 바꾸면 `version` 을 올린다 |
-| POST | `/api/console/send` | 콘솔에 명령 보내기. body `{text, conversation?, session?, backend?, wait?}` — `conversation` 없으면 새 대화, `session` 이면 그 Claude 로컬 세션을 이어받음. `wait`(초, 최대 600) 동안 끝나기를 기다린다. 응답 `{conversation, turn}`, `?format=text` 면 「상태 · 요청 ID」 한 줄 + 답 본문(일반 텍스트). 실행 중인 대화에 보내면 409(`turnId`) |
+| POST | `/api/console/send` | 콘솔에 명령 보내기. body `{text, name?, backend?, wait?}` — **이름 갈래**: 같은 `name` 이면 그 이름의 세션을 이어 쓰고(앞 대화를 기억), 처음 쓰는 이름이면 새로 만든다. `name` 이 없으면 기본 이름 `muse`(`CONSOLE_DEFAULT_NAME`). 예전 방식 `conversation`(대화 ID)도 받는다. `wait`(초, 최대 600) 동안 끝나기를 기다린다. 응답 `{name, conversation, turn}`, `?format=text` 면 「상태 · 요청 ID」 한 줄 + 답 본문(일반 텍스트). 실행 중인 대화에 보내면 409(`turnId`) |
 | GET | `/api/console/turns/:id` | 요청 하나의 상태·답. `?wait=초` · `?format=text` · `?events=1`(실행 과정 포함) |
 | GET | `/api/console/turns/:id/stream` | 요청 하나의 실시간 진행(SSE) — `event`(도구 실행 등) · `answer` · `status` · `end`. 이미 끝난 요청이면 기록을 한 번에 보내고 닫는다 |
 | POST | `/api/console/turns/:id/cancel` | 실행 중인 요청 중단(그 요청의 엔진 프로세스 그룹에 SIGTERM, 5초 뒤 SIGKILL) |
+| GET | `/api/console/names` | 이름 갈래 목록(최근 순) — `{name, conversations, turns, updatedAt, status, statusLabel, running}`, 기본 이름 `defaultName` |
+| GET | `/api/console/names/:name` | 이름 하나의 기록 — 그 이름의 모든 요청·답(시간순). `?limit=`(기본 50, 최대 500) · `?events=1` |
+| GET / POST | `/api/console/refs` · `/api/console/refs/sync` | 콘솔이 읽는 레포 참조 클론 목록(레포 · 기준 커밋 · 오류) / 지금 최신으로 맞추기 |
 | GET / POST | `/api/console/conversations` | 콘솔 대화 목록(기본은 보관 안 된 대화만, `?archived=1` 보관함만, `?archived=all` 전부. 항목에 `archived`·`archivedAt`) / 대화 만들기(body `{backend?, session?}` — 같은 Claude 세션이면 기존 대화를 돌려준다) |
-| POST | `/api/console/conversations/:id/archive` | 대화 보관(body `{archived:false}` 면 보관 해제). 실행 중이면 409 |
+| POST | `/api/console/conversations/:id/archive` | (예전 방식) 대화 보관. 이름 기록은 보관하지 않으므로 400 |
 | POST | `/api/console/archive-done` | 끝난 대화 한꺼번에 보관(body `{keep?: 남길 대화 ID(들), olderThanHours?}`) → `{archived, ids}` |
 | GET | `/devices` | 실행 장비 관리 화면(`public/devices.html`) |
 | GET | `/api/devices` | 등록된 실행 장비 목록(사양 · 상태 · 매칭 능력 `capabilities`) |
@@ -924,7 +927,8 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | 콘솔 토큰 | `CONSOLE_TOKEN` · `CONSOLE_TOKEN_FILE` | 토큰 파일 `~/.autopilot-console-token` | `CONSOLE_TOKEN` 이 우선, 없으면 토큰 파일(권한 600)을 서버 시작 때 읽는다. 토큰이 있으면 `/console`·`/api/console/*` 에 토큰 필요(`Authorization: Bearer` 또는 `?token=`, 없거나 틀리면 401). 단 **이 PC 에서 프록시 없이 바로 연 요청**(루프백 주소 · Host 가 localhost/127.0.0.1 · `X-Forwarded-*`/`Tailscale-*` 헤더 없음)은 토큰 없이 통과해 로컬 콘솔 화면이 그대로 열린다. **프록시를 거친 요청**(tailscale serve 등)은 경로와 관계없이 모든 API·화면에 토큰이 있어야 하고, 토큰이 설정되지 않았으면 전부 401. 토큰 파일을 바꾸면 대시보드를 다시 시작해야 반영 |
 | 콘솔 범용 엔진 명령 | `CONSOLE_COMMAND` | (없음) | `command` 엔진으로 쓸 CLI. `{prompt}` 가 있으면 그 자리에, 없으면 표준입력으로 넘긴다(예: `codex exec {prompt}`) |
 | 콘솔 모델 | `CONSOLE_MODEL` | (없음=claude 기본) | 콘솔 `claude` 엔진에 넘길 `--model` |
-| 콘솔 자동 보관 | `CONSOLE_AUTO_ARCHIVE_HOURS` | `6` | 끝난 콘솔 대화를 마지막 활동 후 이 시간이 지나면 보관함으로(10분마다 확인). 실행 중이거나 최근 30분 안에 열어 본 대화는 건너뛴다. `0`=끔 |
+| 콘솔 기본 이름 | `CONSOLE_DEFAULT_NAME` | `muse` | 이름 없이 온 콘솔 요청이 모이는 이름 갈래 |
+| 콘솔 자동 보관 | `CONSOLE_AUTO_ARCHIVE_HOURS` | `6` | (예전 방식) 이름 없는 대화만 해당. 이름 기록은 보관하지 않는다 |
 | 콘솔 대화 보관 기간 | `CONSOLE_RETENTION_DAYS` | `7` | 보관된 콘솔 대화를 마지막 활동 후 이 일수가 지나면 하루 정리에서 지운다. `0`=끔 |
 | 콘솔 claude 실행 파일 | `CONSOLE_CLAUDE_BIN` | `claude` | 콘솔 `claude` 엔진의 실행 파일 경로 |
 | Anthropic 키 | `ANTHROPIC_API_KEY` | (없음) | 엔진=claude 인증(자격증명 `anthropicApiKey`) |
@@ -1103,19 +1107,22 @@ tail -f loop-plan.log loop-build.log
 ```
 [클라이언트] 사람 · 화면 조작형 에이전트(Muse 등) · HTTP 를 부르는 에이전트
       │  화면 규격(/console 요소 ID)  또는  HTTP 규격(/api/console/*)   ← GET /api/console/manifest 가 둘 다 알려 줌
-[콘솔 허브] 대화·요청 관리, 기록 저장(repos/.state/console/<대화ID>.json), 실행 중 1건 제한
+[콘솔 허브] 이름 갈래·요청 관리, 기록 저장(repos/.state/console/<대화ID>.json, name 필드), 실행 중 1건 제한
+      │  레포 참조 클론(repos/.ref/<레포>) → claude --add-dir
       │  어댑터 규격: available() · command({text,sessionId,guide}) · parse(line)
 [엔진] claude(--resume 으로 대화 이어 감) · command(범용 CLI, CONSOLE_COMMAND)
 ```
 
 - **대화 이어 가기**: claude 는 첫 실행의 세션 ID 를 기억해 다음 요청에 `--resume` 한다. 이어 갈 수단이 없는 엔진(`command`)에는 최근 5개 문답을 프롬프트 앞에 붙인다.
-- **Claude 로컬 세션 이어받기**: 세션 목록의 「Claude 로컬 세션」에서 고르면(또는 `?session=<ID>`) 터미널에서 쓰던 그 대화 기록에 이어서 명령한다. 2분 안에 다른 곳에서 쓰인 세션이면 기록이 섞일 수 있다고 경고한다.
+- **이름 갈래**: 콘솔 기록은 **이름** 단위로 묶는다. 화면 위쪽 「이름」 드롭다운에서 고르거나 「+ 새 이름」으로 만든다. 같은 이름으로 보내면 그 이름의 claude 세션을 `--resume` 으로 이어 써서 앞 대화를 기억한다. 이름 기록은 보관·자동 보관·삭제 대상이 아니며 계속 남는다. 이름 없이 API·파일 브리지로 오는 요청은 기본 이름 `muse`(`CONSOLE_DEFAULT_NAME`)로 모인다 — Muse 는 이름 `muse` 갈래. 이름 없는 예전 대화는 서버가 불러올 때 `muse` 로 묶는다(2026-12-21, 99개).
+- **레포 코드 참조**: 활성 프로젝트에 등록된 레포마다 기본 브랜치 최신 커밋만 받은 얕은 클론을 `repos/.ref/<레포>` 에 두고(서버 시작 30초 뒤, 이후 10분마다 `fetch --depth 1` + `reset`), 콘솔 claude 에 `--add-dir` 로 붙인다. 지시문에 레포·경로·기준 커밋과 「읽기 전용, 고칠 일은 카드로」를 붙인다(`dashboard/console-refs.js`). GitHub 토큰은 프로젝트 자격 증명을 git 자격 증명 도우미 환경 변수로만 넘긴다(원격 주소·인자에 남기지 않음). 카드 작업 폴더와 따로라 러너에 영향이 없다.
+- Claude 로컬 세션 이어받기(드롭다운의 「Claude 로컬 세션」)는 화면에서 뺐다. API(`/api/console/sessions`, `session`)는 예전 방식으로 남아 있다.
 - **새 엔진 붙이기**: `console.js` 에 `make<이름>Adapter()` 를 만들어 `console-routes.js` 의 `adapters` 에 넣는다. 단순 CLI 는 코드 없이 `CONSOLE_COMMAND="codex exec {prompt}"` 처럼 설정만으로 `command` 엔진이 된다.
 
 **에이전트 앱 연동 규격**
 
 - *화면 조작형*(Muse 처럼 브라우저를 보고 누르는 앱): `/console` 의 고정 요소만 쓰면 된다 — `#console-input`(명령 입력) → `#console-send`(보내기, 실행 중엔 눌리지 않음) → `#console-status` 의 `data-status` 가 `running` 이 아니게 되면 `#console-answer`(최종 답, 일반 텍스트)를 읽는다. 답은 빈 줄 기준 문단으로 나뉘어 있고, 길면 `#console-answer-text`(답 전체를 텍스트로 열기 → 읽기 전용 페이지 `/console/answer/<요청ID>`, 본문 `#answer-body` 에 문단 `<p>`)로 잘림 없이 읽는다. 40자 이하 짧은 답은 `#console-answer-summary` 에 「짧은 답 — 최종 답은 「…」 입니다」 문장으로도 보인다(한두 글자 노드는 화면 읽기 목록에서 빠지는 경우가 있음). 지금 열린 대화는 `#console-current`(제목 · 상태 · 대화 ID). 답 끝 `#console-done-mark` 에 「— 완료 · 요청 ID …」, 실패면 `#console-error` 와 `#console-retry`(다시 보내기). 상태는 색이 아니라 글자(대기/실행 중/완료/실패/중단됨)로, 시작 시각·경과 시간과 함께 보인다. 새로고침해도 주소의 `?c=` 로 같은 대화가 열린다.
-- *HTTP 호출형*: `POST /api/console/send?format=text` 에 `{"text":"…","wait":180}` 을 보내면 끝난 답이 일반 텍스트로 온다. 이어 묻기는 응답의 `conversation` 을 넣는다. 긴 일은 `wait` 없이 보내고 `GET /api/console/turns/<id>?wait=60&format=text` 로 받는다.
+- *HTTP 호출형*: `POST /api/console/send?format=text` 에 `{"text":"…","name":"muse","wait":180}` 을 보내면 끝난 답이 일반 텍스트로 온다. 같은 `name` 으로 보내면 앞 대화를 이어 간다. 긴 일은 `wait` 없이 보내고 `GET /api/console/turns/<id>?wait=60&format=text` 로 받는다.
 - *파일 브리지형*(Mac 이 잠겨 화면·HTTP 를 못 쓰는 앱): `~/autopilot-bridge/inbox/` 에 `.json` 파일 `{"id":"…","message":"명령","conversationId":"선택"}` 을 넣으면 서버가 3초마다 확인해 콘솔과 같은 방식(`hub.send`)으로 실행한다. 받은 파일은 곧바로 `done/<id>-<시각>.json` 으로 옮기고(재시작 뒤 같은 명령을 두 번 실행하지 않도록), `outbox/<id>.json` 에 `{"id","status":"실행 중|완료|실패","answer","conversationId","requestId"}` 를 먼저 「실행 중」으로 쓴 뒤 끝나면 덮어쓴다(임시 파일에 쓰고 이름 바꾸기라 반쯤 쓴 파일은 보이지 않는다). 이어 묻기는 결과의 `conversationId` 를 넣는다. 그 대화가 아직 실행 중이면 inbox 에 두었다가 끝난 뒤 실행하고, 빈 명령·깨진 JSON 은 「실패」로 쓴다. 수정된 지 0.5초가 안 된 파일은 쓰는 중으로 보고 다음 확인 때 읽는다. 서버가 다시 시작되면 「실행 중」으로 남은 결과를 실제 상태(끊긴 요청은 실패)로 맞춘다. 폴더에 쓸 수 있는 것은 이 PC 의 사용자뿐이라 토큰 없이 받는다(`dashboard/console-bridge.js`).
 - 화면 요소 ID 와 HTTP 경로는 manifest 의 `version` 으로 묶인 약속이다. 바꾸면 버전을 올리고 이 절과 테스트(`test/console.test.js` — 화면 파일에 규격 ID 가 다 있는지 검사)를 함께 고친다.
 
@@ -1242,6 +1249,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ lib.js                   # 순수 로직 + 프로젝트 스토어 (단위 테스트 대상)
    ├─ console.js               # 오토파일럿 콘솔 허브 · 엔진 어댑터 · Claude 로컬 세션 목록 · 연동 규격(manifest)
    ├─ console-routes.js        # 콘솔 HTTP 라우트(/console · /api/console/*)
+   ├─ console-refs.js          # 콘솔이 읽는 레포 참조 클론(repos/.ref, 얕은 클론 · 10분마다 최신)
    ├─ devices.js               # 실행 장비: SSH 기기 등록 · 호스트 키 확인 · 사양 수집 · /api/devices
    ├─ remote-shell.js          # 플랫폼 판별 · PowerShell 부트스트랩 · Windows 사양/지표/실행/중지/tar 동기화
    ├─ toolchain.js             # 레포 도구 감지(규칙) · LLM 분석 프롬프트/해석 · macOS 설치 스크립트 생성
