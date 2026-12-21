@@ -28,13 +28,13 @@ test("판단 결과 해석", () => {
 test("기기 판단 스크립트(sh): 정책 상한을 넘으면 거절 · 사용자 스크립트 거절", { skip: process.platform === "win32" }, () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "acc-"));
   const wd = path.join(home, "w"); fs.mkdirSync(path.join(wd, "accept.d"), { recursive: true });
-  fs.writeFileSync(path.join(wd, "accept.json"), JSON.stringify({ cpu: 100, mem: 100, disk: 100, idleMin: 0, rejectOnBattery: false, hours: "" }));
+  fs.writeFileSync(path.join(wd, "accept.json"), JSON.stringify({ cpu: 1000, mem: 1000, disk: 1000, idleMin: 0, rejectOnBattery: false, hours: "" }));
   const run = () => A.parseDecision(execFileSync("sh", ["-s"], { input: A.posixScript("w"), env: { ...process.env, HOME: home } }).toString());
   assert.strictEqual(run().accept, true);
   fs.writeFileSync(path.join(wd, "accept.d", "meeting.sh"), "echo 회의 중; exit 1\n");
   const r = run();
   assert.strictEqual(r.accept, false); assert.match(r.reason, /회의 중/);
-  fs.writeFileSync(path.join(wd, "accept.json"), JSON.stringify({ cpu: 100, mem: 100, disk: 1, idleMin: 0, rejectOnBattery: false, hours: "" }));
+  fs.writeFileSync(path.join(wd, "accept.json"), JSON.stringify({ cpu: 1000, mem: 1000, disk: 1, idleMin: 0, rejectOnBattery: false, hours: "" }));
   assert.match(run().reason, /디스크/);
 });
 

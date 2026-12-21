@@ -155,6 +155,17 @@ function sessionInfo(file, { headBytes = 262144, tailBytes = 262144 } = {}) {
 }
 
 // cwdPrefix 아래에서 시작된 Claude 세션. 기본은 사람이 터미널에서 연 대화형 세션(entrypoint=cli)만.
+// 세션 파일은 수천 개(대부분 헤드리스 실행)라 매번 열면 수십 초 — 수정 시각이 같으면 앞서 읽은 정보를 쓴다.
+const infoCache = new Map();
+function cachedInfo(f, m) {
+  const c = infoCache.get(f);
+  if (c && c.m === m) return c.info;
+  const info = sessionInfo(f);
+  infoCache.set(f, { m, info });
+  if (infoCache.size > 20000) infoCache.delete(infoCache.keys().next().value);
+  return info;
+}
+
 function listLocalSessions({ projectsRoot = path.join(os.homedir(), ".claude", "projects"), cwdPrefix, limit = 30, includeHeadless = false, now = Date.now(), busyMs = 120000 } = {}) {
   if (!fs.existsSync(projectsRoot)) return [];
   const prefix = cwdPrefix ? encodeProjectDir(cwdPrefix) : "";
@@ -173,10 +184,9 @@ function listLocalSessions({ projectsRoot = path.join(os.homedir(), ".claude", "
   const out = [];
   for (const { f, m } of files) {
     if (out.length >= limit) break;
-    let info; try { info = sessionInfo(f); } catch { continue; }
+    let info; try { info = cachedInfo(f, m); } catch { continue; }
     if (!includeHeadless && info.entrypoint && info.entrypoint !== "cli") continue;
-    info.busy = now - m < busyMs;
-    out.push(info);
+    out.push({ ...info, busy: now - m < busyMs });
   }
   return out;
 }

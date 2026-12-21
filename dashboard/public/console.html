@@ -258,8 +258,15 @@
 
   let sessionsCache = [];
   async function loadSessions() {
-    const [cv, ss] = await Promise.all([api("GET", "/api/console/conversations?archived=all"), api("GET", "/api/console/sessions").catch(() => ({ sessions: [] }))]);
-    sessionsCache = ss.sessions || [];
+    // 대화 목록은 바로, 로컬 세션 목록은 늦게 와도 되게 — 먼저 그리고 세션이 오면 한 번 더 그린다.
+    const cv = await api("GET", "/api/console/conversations?archived=all");
+    if (!sessionsLoading) {
+      sessionsLoading = api("GET", "/api/console/sessions").then((ss) => { sessionsCache = ss.sessions || []; }).catch(() => {}).finally(() => { sessionsLoading = null; renderSessions(cv); });
+    }
+    renderSessions(cv);
+  }
+  let sessionsLoading = null;
+  function renderSessions(cv) {
     const sel = $("console-session"); sel.innerHTML = "";
     const add = (parent, value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; parent.appendChild(o); return o; };
     add(sel, "", "(새 대화)");
