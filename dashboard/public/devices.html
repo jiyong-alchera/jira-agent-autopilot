@@ -44,6 +44,11 @@
   .spark { display:block; width:100%; height:44px; margin-top:4px; color:var(--accent); }
   .spark .tip { font-size:11px; fill:var(--ink); }
   .busy { color:var(--bad); font-weight:700; font-size:14px; }
+  .projsum { margin-top: 8px; display: grid; gap: 4px; font-size: 12px; }
+  .projsum b { display: inline-block; width: 64px; color: #94a3b8; font-weight: 500; }
+  .projsum .tag.ok { background: rgba(16,185,129,.15); color: #6ee7b7; }
+  .projsum .tag.need { background: rgba(245,158,11,.12); color: #fcd34d; }
+  .projsum .tag button { margin-left: 4px; padding: 1px 6px; font-size: 11px; }
 </style>
 </head>
 <body>
@@ -156,7 +161,13 @@
     if (!d.hostKeys || !ps) return "";
     if (!ps.length) return `<p class="hint">프로젝트 설치: 활성 프로젝트가 없습니다.</p>`;
     const busy = ps.some((p) => p.status === "running" || p.status === "queued");
-    return `<details class="jobs" ${busy ? "open" : ""}><summary>프로젝트 설치 ${ps.filter((p) => p.status === "done").length}/${ps.length}</summary>
+    const runOf = (p) => p.status === "running" || p.status === "queued";
+    const ready = ps.filter((p) => p.ready), need = ps.filter((p) => !p.ready);
+    const summary = `<div class="projsum">
+      <div><b>운용 가능</b> ${ready.map((p) => `<span class="tag ok">✓ ${esc(p.name)}</span>`).join("") || `<span class="hint">없음</span>`}</div>
+      <div><b>설치 필요</b> ${need.map((p) => `<span class="tag need" title="${esc(p.analyzed ? "부족: " + p.missing.join(", ") : "레포 분석 결과 없음")}">${esc(p.name)}${p.analyzed ? ` <small>· ${esc(p.missing.join(", "))}</small>` : " <small>· 분석 전</small>"}
+        <button data-act="setup" data-project="${esc(p.project)}" ${runOf(p) || !p.analyzed ? "disabled" : ""}>${runOf(p) ? (p.status === "running" ? "설치 중" : "대기") : "설치"}</button></span>`).join("") || `<span class="hint">없음</span>`}</div></div>`;
+    return `${summary}<details class="jobs" ${busy ? "open" : ""}><summary>프로젝트 설치 ${ps.filter((p) => p.status === "done").length}/${ps.length}</summary>
       <table><thead><tr><th>프로젝트</th><th>도구(레포 분석)</th><th>상태</th><th>결과</th><th></th></tr></thead><tbody>
       ${ps.map((p) => { const run = p.status === "running" || p.status === "queued";
         const steps = (p.steps || []).map((x) => `<span class="tag" title="${esc(x.msg)}">${x.state === "ok" ? "✓" : x.state === "fail" ? "✗" : x.state === "skip" ? "–" : "…"} ${esc(x.tool)}</span>`).join("");

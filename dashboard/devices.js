@@ -420,7 +420,7 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     return out;
   }
 
-  return { list: () => list.map(pub), get: (id) => pub(find(id)), raw: (id) => find(id) || null, setJobInfo: (fn) => { jobInfo = fn; }, setAfterTrust: (fn) => { afterTrust = fn; }, add, trust, probe, update, remove, probeAll, sample, sampleAll, metrics, load, flushMetrics: () => flushMetrics(true), knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
+  return { list: () => list.map(pub), get: (id) => pub(find(id)), raw: (id) => find(id) || null, setJobInfo: (fn) => { jobInfo = fn; }, setAfterTrust: (fn) => { afterTrust = fn; }, capsOf: (id) => { const d = find(id); return d ? capabilities(d) : []; }, add, trust, probe, update, remove, probeAll, sample, sampleAll, metrics, load, flushMetrics: () => flushMetrics(true), knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
 }
 
 function mountDevices(app, { devices, publicDir }) {

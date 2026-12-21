@@ -91,8 +91,17 @@ function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, n
 
   function startAll(deviceId) { return toolchains.projects().map((p) => ({ project: p.id, ...start(deviceId, p.id) })); }
 
+  // ready: 기기 능력이 그 프로젝트 레포 도구(tool:*)를 모두 갖춤 — 설치 기록이 아니라 지금 사양 기준
   function status(deviceId) {
-    return toolchains.projects().map((p) => ({ project: p.id, name: p.name || p.id, tools: Object.keys(toolchains.merged(p.id)), ...(get(deviceId, p.id) || { status: "none" }) }));
+    const d = devices.raw(deviceId);
+    const caps = new Set((d && devices.capsOf ? devices.capsOf(deviceId) : []) || []);
+    return toolchains.projects().map((p) => {
+      const tc = toolchains.merged(p.id);
+      const needs = T.needsOf(tc);
+      const missing = needs.filter((n) => !caps.has(n)).map((n) => n.replace(/^tool:/, ""));
+      const analyzed = Object.keys(tc).length > 0;
+      return { project: p.id, name: p.name || p.id, tools: Object.keys(tc), needs, missing, ready: analyzed && !missing.length, analyzed, ...(get(deviceId, p.id) || { status: "none" }) };
+    });
   }
 
   function readLog(deviceId, projectId) { try { return fs.readFileSync(logFile(deviceId, projectId), "utf8"); } catch { return ""; } }

@@ -115,3 +115,13 @@ test("deviceSetup: 프로젝트별 설치 · 기기당 하나씩 · 끝나면 �
   assert.match(setup.readLog("d1", "p1"), /@@ok node/);
   assert.throws(() => setup.start("d1", "nope"), /활성 프로젝트/);
 });
+
+test("deviceSetup.status: 기기 능력으로 운용 가능 · 부족 도구 계산", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aw-setup-"));
+  const devices = { raw: () => ({ id: "d1" }), capsOf: () => ["tool:node", "tool:go"] };
+  const toolchains = { projects: () => [{ id: "a" }, { id: "b" }, { id: "c" }], merged: (p) => p === "a" ? { node: {}, playwright: {} } : p === "b" ? { go: {}, docker: {} } : {} };
+  const st = Object.fromEntries(createDeviceSetup({ devices, toolchains, stateDir: dir }).status("d1").map((x) => [x.project, x]));
+  assert.strictEqual(st.a.ready, true);
+  assert.strictEqual(st.b.ready, false); assert.deepStrictEqual(st.b.missing, ["docker"]);
+  assert.strictEqual(st.c.ready, false); assert.strictEqual(st.c.analyzed, false);
+});
