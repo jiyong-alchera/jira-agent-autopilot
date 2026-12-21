@@ -215,6 +215,7 @@
         ${setupRows(d)}
         ${jobRows(d)}
         ${agentRow(d)}
+        ${acceptRow(d)}
         ${specRows(d.specs)}
         <div class="hint">매칭 능력: ${(d.capabilities || []).map((c) => `<span class="tag">${esc(c)}</span>`).join("") || "-"}</div>
         <div class="row" style="margin-top:10px">
@@ -230,6 +231,21 @@
   const jobsBy = {};
   const setupBy = {};
   const agentBy = {};
+  const DEF_POL = { cpu: 85, mem: 85, disk: 95, idleMin: 5, rejectOnBattery: true, hours: "" };
+  function acceptRow(d) {
+    const p = { ...DEF_POL, ...(d.acceptPolicy || {}) };
+    const la = d.lastAccept;
+    const last = la ? `<span class="tag" style="${la.accept ? "background:rgba(16,185,129,.15);color:#6ee7b7" : "background:rgba(244,63,94,.15);color:#fda4af"}">${la.accept ? "받음" : "거절"}</span> <span class="hint">${esc(la.reason || "")} · ${esc(when(la.at))}</span>` : `<span class="hint">아직 판단 기록 없음</span>`;
+    const n = (k, v, w = 56) => `<label class="hint">${k} <input class="pol" data-k="${v}" type="number" value="${esc(p[v])}" style="width:${w}px"></label>`;
+    return `<div style="margin-top:10px"><b style="font-size:13px">새 작업 수락 정책</b> <span class="hint">— 배정 직전 기기가 지금 상태로 받을지 판단합니다. 마지막 판단:</span> ${last}
+      <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:10px">
+        ${n("CPU ≤%", "cpu")} ${n("메모리 ≤%", "mem")} ${n("디스크 ≤%", "disk")} ${n("최근 입력 없음(분)", "idleMin")}
+        <label class="hint"><input class="pol" data-k="rejectOnBattery" type="checkbox" ${p.rejectOnBattery ? "checked" : ""}> 배터리면 거절</label>
+        <label class="hint">받는 시간대 <input class="pol" data-k="hours" type="text" value="${esc(p.hours)}" placeholder="예: 19-8 (비우면 항상)" style="width:130px"></label>
+        <label class="hint">동시 작업 <input class="pol" data-k="maxJobs" type="number" min="1" max="8" value="${esc(d.maxJobs || 1)}" style="width:48px"></label>
+        <button data-act="polsave">저장</button> <button data-act="polcheck">지금 판단해 보기</button>
+      </div></div>`;
+  }
   function agentRow(d) {
     const a = agentBy[d.id];
     if (!a || !["mac", "linux"].includes(((d.specs && d.specs.os) || "").toLowerCase())) return "";
@@ -261,7 +277,7 @@
         try { setupBy[d.id] = (await api("GET", `/api/devices/${d.id}/setup`)).projects; } catch {}
         try { agentBy[d.id] = await api("GET", `/api/devices/${d.id}/agent`); } catch {}
       }));
-      if (!document.querySelector(".lab")) render(cache);
+      if (!document.querySelector(".lab") && !(document.activeElement && document.activeElement.classList.contains("pol"))) render(cache);
     } catch (e) { msg(e.message, true); }
   }
 
@@ -287,6 +303,15 @@
       if (act === "setupall") { await api("POST", `/api/devices/${id}/setup`, {}); msg("모든 활성 프로젝트 설치를 차례로 시작했습니다."); }
       if (act === "stopjob") { msg("기기 작업을 멈추는 중…"); await api("POST", `/api/devices/${id}/jobs/${b.dataset.job}/stop`); msg("멈췄습니다."); }
       if (act === "toggle") await api("PATCH", `/api/devices/${id}`, { enabled: !d.enabled });
+      if (act === "polsave" || act === "polcheck") {
+        const card = b.closest(".card"); const pol = {}; let maxJobs;
+        card.querySelectorAll(".pol").forEach((el) => {
+          const k = el.dataset.k, v = el.type === "checkbox" ? el.checked : el.value;
+          if (k === "maxJobs") maxJobs = v; else pol[k] = el.type === "number" ? Number(v) : v;
+        });
+        if (act === "polsave") { await api("PATCH", `/api/devices/${id}`, { acceptPolicy: pol, maxJobs }); msg("수락 정책을 저장했습니다. 다음 배정부터 적용됩니다."); }
+        else { msg("기기에게 묻는 중…"); const r = await api("POST", `/api/devices/${id}/accept-check`); msg(r.accept ? `받음${r.reason ? " — " + r.reason : ""}` : `거절 — ${r.reason}`, !r.accept); }
+      }
       if (act === "agentmode") { await api("PATCH", `/api/devices/${id}`, { agentMode: !d.agentMode }); msg(d.agentMode ? "에이전트 실행을 껐습니다." : "에이전트 실행을 켰습니다. 준비가 끝나야 카드가 이 기기에서 돕니다."); }
       if (act === "agentprep") {
         msg("claude · gh 설치와 설정 복사 중… (수 분)");

@@ -741,6 +741,8 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | GET | `/api/devices/:id/setup/:project/log` | 설치 로그(text) — LLM 전사 · device-shell 명령과 출력 포함 |
 | POST | `/api/devices/:id/exec` | body `{cmd, timeoutSec?}` — 기기 플랫폼 셸에서 명령 실행, 평문 스트림 `@@exit <코드>` 로 끝. **루프백 전용**(`bin/device-shell` 이 부름) |
 | GET · PUT · DELETE | `/api/devices/agent-token` | 기기용 Claude 토큰 등록 여부 · 저장(body `{token}`, `sk-ant-…`) · 삭제. 저장 · 삭제는 메인 디바이스(루프백)에서만, 값은 돌려주지 않음 |
+| GET | `/api/devices/accept-defaults` | 기기 수락 정책 기본값 |
+| POST | `/api/devices/:id/accept-check` | 기기에 수락 정책을 쓰고 지금 받을지 판단 `{accept, reason, state, at}`(기기 `lastAccept` 에도 저장). 정책은 `PATCH /api/devices/:id` 의 `acceptPolicy`(`cpu · mem · disk · idleMin · rejectOnBattery · hours`) |
 | GET | `/api/devices/:id/agent` | 기기 에이전트 실행 준비 상태 `{agentMode, ready, missing[]}` |
 | POST | `/api/devices/:id/agent/prepare` | 기기에 claude · gh 설치, Claude 권한 설정 · 전역 CLAUDE.md 복사, 토큰이 있으면 실행 확인(루프백에서만) |
 | POST | `/api/devices/reassign` | body `{key, reason, repo?, projectId?, device?}` — 배정 기기 OS 를 빼고 다시 골라 예약 이동, `repo` 에 그 OS 비호환 기록. 카드 조건이 그 OS 를 요구하면 409(`keep`) |
@@ -1150,6 +1152,11 @@ claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사�
     - **자격 증명:** 메인 디바이스에만 둡니다. Claude 는 메인 로그인(OAuth 갱신 토큰)과 충돌하지 않도록 `claude setup-token` 으로 만든 무인 실행용 토큰을 실행 장비 화면 「에이전트를 기기에서」에 넣어 `repos/.state/devices/agent-secrets.json`(0600)에 저장합니다. GitHub(`GH_TOKEN`, https push 는 git 자격 증명 도우미 환경 변수로) · Jira(`ATLASSIAN_*` · `JIRA_*`)와 함께 실행할 때 표준입력 스크립트의 환경 변수로만 넘겨, 기기 디스크 · 프로세스 인자에 남지 않습니다.
     - **준비:** 기기 카드 「에이전트 실행 → 준비」가 claude(`npm i -g @anthropic-ai/claude-code`) · gh 를 설치하고, 메인 디바이스 `~/.claude/settings.json` 의 권한 · 자동 모드 설정과 전역 `~/.claude/CLAUDE.md` 를 기기에 복사합니다(훅 · 플러그인 · 상태 줄은 로컬 경로라 뺌). 토큰이 있으면 짧은 claude 실행으로 확인합니다. 준비 조건: 에이전트 실행 켜짐 · macOS/Linux · `tool:claude` · `tool:gh` · `tool:git` · 토큰 등록.
     - **대체:** 기기 연결 · 동기화 · 토큰 문제로 시작하지 못하면(`remote-agent` 종료 코드 98) 같은 카드를 메인 디바이스에서 돌리고 빌드 · 테스트만 `remote-run` 으로 기기에 보냅니다. Atlassian MCP 가 기기에 없으면 에이전트는 Jira REST(환경 변수 토큰)로 같은 일을 합니다.
+  - **기기의 새 작업 수락(기기 스스로 판단):** 배정 직전, 고른 기기에 SSH 로 수락 정책을 `~/<workDir>/accept.json` 으로 쓰고 기기에서 판단 스크립트를 돌려 `ACCEPT` / `REJECT <이유>` 를 받습니다(`dashboard/device-accept.js`, mac·Linux sh · Windows PowerShell). 거절하면 그 기기를 빼고 다음 후보에 묻고, 모두 거절하면 메인 디바이스에서 실행합니다. 이미 돌고 있는 작업은 끊지 않습니다.
+    - **기본 정책:** CPU 85% · 메모리 85% · 디스크 95% 이상이면 거절, 최근 5분 안에 키보드 · 마우스 입력이 있으면(사람이 사용 중) 거절, 배터리로 돌면 거절, 시간대 제한 없음, 동시 작업 1개. 기기마다 실행 장비 화면 「새 작업 수락 정책」에서 바꾸고 「지금 판단해 보기」로 확인합니다.
+    - **사용자 정의 판단:** 기기의 `~/<workDir>/accept.d/*.sh`(Windows `*.ps1`)가 0 이 아닌 코드로 끝나면 거절, 마지막 출력 줄이 사유입니다(예: 회의 앱이 켜져 있으면 거절).
+    - **기록:** 마지막 판단(받음/거절 · 사유 · 그때 CPU · 메모리 · 디스크 · 입력 경과 · 배터리)은 기기 카드에, 거절은 배정 사유(`… · 거절: 서브-맥북(사람이 사용 중(2분 전 입력))`)와 서버 로그에 남습니다.
+    - **한계:** Windows 의 최근 입력 시간은 SSH 세션(세션 0)에서 재므로 화면 세션 입력을 정확히 반영하지 못할 수 있습니다. Linux 는 `xprintidle` 이 있을 때만 입력 시간을 봅니다.
   - **배정 예약:** 배정이 기기를 고르면 그 카드 키로 기기를 예약합니다(`repos/.state/devices/reservations.json` 에 저장해 서버를 재시작해도 이어짐, TTL 3시간). 다음 카드를 배정할 때는 그 기기의 원격 실행 수 + 다른 카드 예약 수로 동시 실행 여유(`maxJobs`)를 봐서, 동시에 시작한 카드들이 같은 기기를 받지 않습니다. `run-jira-agent.sh` 가 끝날 때(EXIT trap) `POST /api/devices/release` 로 풉니다. 기기가 모두 차 있으면 그 카드는 메인 디바이스에서 빌드 · 테스트합니다.
   - **플랫폼이 맞지 않을 때 재배정:** 빌드 · 테스트 실패가 코드가 아니라 기기 플랫폼과 레포가 맞지 않아서라고 에이전트가 판단하면(예: Windows 인데 레포가 bash · make · Linux 경로 전용) `remote-run --reassign "<사유>"` 를 부릅니다. 대시보드(`POST /api/devices/reassign`)가 그 OS 를 이 카드 후보에서 빼고 다시 골라 예약을 옮기고, 작업 폴더 레포에 「그 OS 비호환」(`toolchains.<레포>.incompatible.<os>` — 사유 · 카드 · 기기 · 시각)을 기록합니다. 이후 `remote-run` 은 서버가 기억하는 그 카드의 배정 기기(`GET /api/devices/assigned/:key`)로 돌고, 조건 없는 카드 배정은 그 레포의 비호환 OS 기기를 처음부터 뺍니다. 종료 코드: 0 새 기기로 바뀜 · 3 맞는 다른 기기 없음(메인 디바이스에서 직접 검증) · 4 카드 조건(`worker-os:` 라벨 · `REQUIRES: os=`)이 그 OS 를 요구해 바꾸지 않음(그 OS 전용 버그 카드). 실행 로그 · PR 본문에 변경 이력을 남깁니다. 비호환 기록은 설정 화면 「레포별 도구」에서 보고 ✕ 로 지웁니다(다시 분석해도 유지).
   - **기기 OS 별 지시:** 지시문의 명령 문법 안내는 배정된 기기 OS 를 따릅니다. Windows 는 「PowerShell 5.1 — `&&` 없음, 단계마다 `if ($LASTEXITCODE) { exit $LASTEXITCODE }` 로 끊기, `.sh` · make 대신 그 레포의 Windows 방식, tar 동기화라 지운 파일은 기기에 남음」, macOS · Linux 는 「bash -lc, `&&` 사용 가능, 도구 경로는 기기 `env.sh` 가 잡음」이 붙습니다. LLM 기기 셋업 프롬프트도 플랫폼에 맞는 셸(PowerShell / sh)과 설치 도구(scoop · winget / brew / apt · 사용자 폴더)를 안내합니다.
@@ -1239,6 +1246,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ toolchain.js             # 레포 도구 감지(규칙) · LLM 분석 프롬프트/해석 · macOS 설치 스크립트 생성
    ├─ project-toolchains.js    # 프로젝트 레포별 도구 분석 대기열 · toolchains 저장 · 합계
    ├─ device-setup.js          # 실행 장비 프로젝트별 설치(ssh) · 기록 · /api/devices/:id/setup
+   ├─ device-accept.js    # 기기 스스로 새 작업 수락 판단 — 정책 정규화 · 기기 판단 스크립트(sh · PowerShell) · 결과 해석
    ├─ device-agent.js     # 에이전트를 기기에서 — 기기용 Claude 토큰 저장(0600) · 준비 판정 · 옮길 설정
    ├─ device-reservations.js   # 카드 → 실행 장비 예약(TTL) — 배정 때 잡고 실행이 끝나면 풂
    ├─ device-match.js          # 카드 조건(라벨 · REQUIRES: · 프로젝트 기본값) ↔ 기기 능력 맞추기 · /api/devices/pick 판단

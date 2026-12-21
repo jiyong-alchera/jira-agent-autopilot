@@ -41,6 +41,8 @@ function validKeyPath(p) {
   return abs.startsWith(path.join(os.homedir(), ".ssh") + path.sep) && fs.existsSync(abs);
 }
 
+const ACCEPT = require("./device-accept");
+
 function normalizeInput(body, prev = {}) {
   const d = { ...prev };
   if (body.name !== undefined) d.name = String(body.name || "").trim().slice(0, 60);
@@ -55,6 +57,7 @@ function normalizeInput(body, prev = {}) {
   }
   if (body.enabled !== undefined) d.enabled = !!body.enabled;
   if (body.agentMode !== undefined) d.agentMode = !!body.agentMode;
+  if (body.acceptPolicy !== undefined) d.acceptPolicy = ACCEPT.normalizePolicy(body.acceptPolicy || {}, prev.acceptPolicy || ACCEPT.DEFAULT_POLICY);
   if (body.maxJobs !== undefined) d.maxJobs = Math.max(1, Math.min(8, parseInt(body.maxJobs, 10) || 1));
   d.port = d.port || 22;
   d.workDir = d.workDir || DEFAULT_WORKDIR;
@@ -346,7 +349,7 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     const d = find(id);
     if (!d) throw err(404, "기기를 찾을 수 없습니다");
     const allowed = {};
-    for (const k of ["name", "labels", "enabled", "workDir", "maxJobs", "agentMode"]) if (body[k] !== undefined) allowed[k] = body[k];
+    for (const k of ["name", "labels", "enabled", "workDir", "maxJobs", "agentMode", "acceptPolicy"]) if (body[k] !== undefined) allowed[k] = body[k];
     const { device, errors } = normalizeInput(allowed, d);
     if (errors.length) throw err(400, errors.join(" · "));
     Object.assign(d, device); save();
@@ -428,7 +431,27 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     return out;
   }
 
-  return { list: () => list.map(pub), get: (id) => pub(find(id)), raw: (id) => find(id) || null, setJobInfo: (fn) => { jobInfo = fn; }, setAfterTrust: (fn) => { afterTrust = fn; }, capsOf: (id) => { const d = find(id); return d ? capabilities(d) : []; }, add, trust, probe, update, remove, probeAll, sample, sampleAll, metrics, load, flushMetrics: () => flushMetrics(true), knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
+  // 수락 정책을 기기 ~/<workDir>/accept.json 에 두고, 지금 상태로 새 작업을 받을지 기기에게 묻는다.
+  async function acceptCheck(id) {
+    const d = find(id);
+    if (!d || !d.hostKeys) return { accept: false, reason: "연결 정보 없음" };
+    const pol = ACCEPT.normalizePolicy(d.acceptPolicy || {}, ACCEPT.DEFAULT_POLICY);
+    const json = JSON.stringify(pol);
+    const win = RS.isWindows(d);
+    const wd = d.workDir || DEFAULT_WORKDIR;
+    const script = win
+      ? `New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '${wd.replace(/\//g, "\\")}') | Out-Null\nSet-Content -Encoding UTF8 -Path (Join-Path $env:USERPROFILE '${wd.replace(/\//g, "\\")}\\accept.json') -Value '${json.replace(/'/g, "''")}'\n${ACCEPT.windowsScript(wd)}`
+      : `mkdir -p "$HOME/${wd}" && printf '%s\\n' '${json.replace(/'/g, "'\\''")}' > "$HOME/${wd}/accept.json"\n${ACCEPT.posixScript(wd)}`;
+    const at = now();
+    let r;
+    try { r = await exec("ssh", sshArgs(d, knownHosts, ["-T"]).concat(RS.shellArgs(d)), { input: script, timeout: win ? 40000 : 20000 }); } catch (e) { r = { code: 1, stdout: "", stderr: e.message }; }
+    const dec = (r && ACCEPT.parseDecision(r.stdout)) || { accept: false, reason: `판단 실패 — ${((r && (r.stderr || r.stdout)) || "").trim().split("\n").slice(-1)[0].slice(0, 200) || "응답 없음"}`, state: {} };
+    d.lastAccept = { at, accept: dec.accept, reason: dec.reason, state: dec.state };
+    save();
+    return d.lastAccept;
+  }
+
+  return { acceptCheck, list: () => list.map(pub), get: (id) => pub(find(id)), raw: (id) => find(id) || null, setJobInfo: (fn) => { jobInfo = fn; }, setAfterTrust: (fn) => { afterTrust = fn; }, capsOf: (id) => { const d = find(id); return d ? capabilities(d) : []; }, add, trust, probe, update, remove, probeAll, sample, sampleAll, metrics, load, flushMetrics: () => flushMetrics(true), knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
 }
 
 function mountDevices(app, { devices, publicDir }) {

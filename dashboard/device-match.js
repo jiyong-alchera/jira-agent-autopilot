@@ -63,7 +63,7 @@ function cardRequires({ labels, planText, projectRequires }) {
 // devices: 목록 API 모양(capabilities · busy · status · enabled · maxJobs). active(id) = 지금 도는 원격 작업 수.
 // needs: 카드 레포가 빌드에 쓰는 도구(tool:go 등) — 기기를 쓰기로 했을 때 갖춰야 하는 것. 기기를 쓸 이유(requires)는 아니다.
 // excludeOs: 이 카드(또는 레포)에 맞지 않는다고 확인된 OS — 카드 조건이 그 OS 를 요구하면 무시한다.
-function pickDevice(devices, { requires = [], needs = [], policy = "required", local = false, active = () => 0, excludeOs = [] } = {}) {
+function pickDevice(devices, { requires = [], needs = [], policy = "required", local = false, active = () => 0, excludeOs = [], declined = {} } = {}) {
   const pol = POLICIES.includes(policy) ? policy : "required";
   if (local) return { device: null, reason: "worker-local 라벨 — 메인 디바이스에서만 실행" };
   if (pol === "off") return { device: null, reason: "프로젝트 정책 off — 실행 장비를 쓰지 않음" };
@@ -75,6 +75,7 @@ function pickDevice(devices, { requires = [], needs = [], policy = "required", l
   const why = [];
   const usable = capable.filter((d) => {
     if (d.status !== "online") { why.push(`${d.name}: 연결 안 됨`); return false; }
+    if (declined[d.id]) { why.push(`${d.name}: 거절(${declined[d.id]})`); return false; }
     if (d.busy) { why.push(`${d.name}: 바쁨(${d.busy})`); return false; }
     if (active(d.id) >= (d.maxJobs || 1)) { why.push(`${d.name}: 동시 실행 ${d.maxJobs || 1}개 사용 중`); return false; }
     return true;

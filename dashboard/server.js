@@ -2601,6 +2601,12 @@ deviceSetupMod.mountDeviceSetup(app, { setup: deviceSetup });
     res.json({ ok: true, set: true });
   });
   app.delete("/api/devices/agent-token", (req, res) => { if (!localOnly(req, res)) return; deviceAgent.writeSecrets(DEVICES_STATE, { claudeToken: "" }); res.json({ ok: true, set: false }); });
+  app.get("/api/devices/accept-defaults", (req, res) => res.json({ ok: true, policy: require("./device-accept").DEFAULT_POLICY }));
+  // 기기에게 지금 새 작업을 받을지 묻기(정책을 기기에 쓰고 판단 결과를 돌려줌)
+  app.post("/api/devices/:id/accept-check", async (req, res) => {
+    if (!devices.get(req.params.id)) return res.status(404).json({ ok: false, message: "기기를 찾을 수 없습니다" });
+    try { res.json({ ok: true, ...(await devices.acceptCheck(req.params.id)) }); } catch (e) { res.status(500).json({ ok: false, message: e.message }); }
+  });
   app.get("/api/devices/:id/agent", (req, res) => {
     const d = devices.list().find((x) => x.id === req.params.id);
     if (!d) return res.status(404).json({ ok: false, message: "기기를 찾을 수 없습니다" });
@@ -2653,9 +2659,21 @@ async function pickForCard({ cfg, cred, key, excludeOs = [] }) {
   const repoIncompat = projectToolchains.incompatOs(cfg.id, cardRepos);
   const ex = [...new Set([...excludeOs, ...repoIncompat])];
   // 원격 실행 중인 작업 + 다른 카드의 예약을 함께 세어 동시 실행 여유를 본다.
-  const pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, needs, local: need.local, policy: cfg.devicePolicy || "required", excludeOs: ex,
-    active: (id) => deviceJobs.active(id).filter((j) => j.key !== key).length + deviceReservations.countOn(id, key) });
-  return { need, needs, cardRepos, repoIncompat, excludeOs: ex, pick };
+  // 고른 기기에게 지금 받을지 묻고(기기의 수락 정책), 거절하면 그 기기를 빼고 다음 후보로.
+  const declined = {};
+  let pick;
+  for (let i = 0; i < 6; i++) {
+    pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, needs, local: need.local, policy: cfg.devicePolicy || "required", excludeOs: ex, declined,
+      active: (id) => deviceJobs.active(id).filter((j) => j.key !== key).length + deviceReservations.countOn(id, key) });
+    if (!pick.device) break;
+    const dec = await devices.acceptCheck(pick.device.id);
+    if (dec.accept) break;
+    declined[pick.device.id] = dec.reason || "거절";
+    console.log(`[devices] ${key}: ${pick.device.name} 거절 — ${dec.reason}`);
+  }
+  const rejects = Object.entries(declined).map(([id, reason]) => ({ id, name: (devices.get(id) || {}).name || id, reason }));
+  if (pick.device && rejects.length) pick = { ...pick, reason: `${pick.reason} · 거절: ${rejects.map((x) => `${x.name}(${x.reason})`).join(" · ")}` };
+  return { need, needs, cardRepos, repoIncompat, excludeOs: ex, pick, rejects };
 }
 app.post("/api/devices/pick", async (req, res) => {
   const key = String((req.body || {}).key || "");
@@ -2667,7 +2685,7 @@ app.post("/api/devices/pick", async (req, res) => {
     // 기기가 에이전트 실행을 받을 수 있으면(에이전트 모드 · claude · gh · 토큰) 코드 개발까지 그 기기에서
     const full = r.pick.device ? devices.list().find((x) => x.id === r.pick.device.id) : null;
     const agent = full ? deviceAgent.agentReadiness(full, { tokenSet: !!deviceAgent.readSecrets(DEVICES_STATE).claudeToken }) : null;
-    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...r.need, needs: r.needs, cardRepos: r.cardRepos, repoIncompat: r.repoIncompat, ...r.pick, reserved: !!r.pick.device,
+    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...r.need, needs: r.needs, cardRepos: r.cardRepos, repoIncompat: r.repoIncompat, ...r.pick, reserved: !!r.pick.device, rejects: r.rejects,
       agent: !!(agent && agent.ready), agentMissing: agent ? agent.missing : [] });
   } catch (e) { fail(res, e); }
 });
