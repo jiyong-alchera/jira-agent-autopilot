@@ -38,6 +38,9 @@
   .track { height:8px; border-radius:4px; background:var(--line); overflow:hidden; margin-top:4px; }
   .track i { display:block; height:100%; border-radius:4px; background:var(--accent); }
   .track i.hot { background:var(--bad); }
+  .jobs { margin-top:10px; } .jobs summary { cursor:pointer; font-size:13px; }
+  .jobs table { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
+  .jobs th, .jobs td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line, #e5e7eb); vertical-align:top; }
   .spark { display:block; width:100%; height:44px; margin-top:4px; color:var(--accent); }
   .spark .tip { font-size:11px; fill:var(--ink); }
   .busy { color:var(--bad); font-weight:700; font-size:14px; }
@@ -133,6 +136,20 @@
       <p class="hint">실시간 지표 ${esc(fmtT(l.at))} 기준 · 1분 간격 · 오토파일럿 실행 ${esc(l.jobs)}개</p>`;
   }
 
+  const JST = { syncing: "동기화 중", running: "실행 중", done: "성공", failed: "실패", timeout: "시간 초과", stopped: "중지", lost: "결과 모름" };
+  function jobRows(d) {
+    const js = (jobsBy[d.id] || []).slice(0, 8);
+    if (!js.length) return `<p class="hint">원격 실행: 아직 없음 — 에이전트가 <code>remote-run</code> 으로 이 기기에서 빌드 · 테스트를 돌리면 여기에 나옵니다.</p>`;
+    return `<details class="jobs" ${js.some((j) => j.status === "running" || j.status === "syncing") ? "open" : ""}><summary>최근 원격 실행 ${js.length}건</summary>
+      <table><thead><tr><th>카드</th><th>단계</th><th>명령</th><th>상태</th><th>시작</th><th>걸린 시간</th><th></th></tr></thead><tbody>
+      ${js.map((j) => { const live = j.status === "running" || j.status === "syncing"; const sec = Math.round(((j.endedAt || Date.now()) - j.startedAt) / 1000);
+        return `<tr><td>${esc(j.key)}<div class="hint">${esc(j.project)}</div></td><td>${esc(j.phase)}</td><td><code title="${esc(j.cmd)}">${esc(j.cmd.length > 60 ? j.cmd.slice(0, 60) + "…" : j.cmd)}</code></td>
+          <td><span class="st ${live ? "online" : j.status === "done" ? "online" : "offline"}">${esc(JST[j.status] || j.status)}${j.exitCode != null && !live ? ` (${esc(j.exitCode)})` : ""}</span></td>
+          <td>${esc(fmtT(j.startedAt))}</td><td>${sec >= 60 ? `${Math.floor(sec / 60)}분 ${sec % 60}초` : `${sec}초`}</td>
+          <td>${live ? `<button data-act="stopjob" data-job="${esc(j.id)}">중지</button>` : ""}</td></tr>`; }).join("")}
+      </tbody></table></details>`;
+  }
+
   function render(devs) {
     if (!devs.length) { $("#list").innerHTML = `<p class="hint">아직 등록된 기기가 없습니다.</p>`; return; }
     $("#list").innerHTML = devs.map((d) => `
@@ -144,6 +161,7 @@
           <button data-act="trust" data-fp="${esc(k.fingerprint)}">이 지문 신뢰</button></div>`).join("")}</div>` : ""}
         ${d.lastError ? `<p class="err">${esc(d.lastError)}</p>` : ""}
         ${liveRows(d)}
+        ${jobRows(d)}
         ${specRows(d.specs)}
         <div class="hint">매칭 능력: ${(d.capabilities || []).map((c) => `<span class="tag">${esc(c)}</span>`).join("") || "-"}</div>
         <div class="row" style="margin-top:10px">
@@ -156,10 +174,14 @@
   }
 
   let cache = [];
+  const jobsBy = {};
   async function load() {
     try {
       cache = (await api("GET", "/api/devices")).devices;
-      await Promise.all(cache.filter((d) => d.hostKeys).map(async (d) => { try { hist[d.id] = (await api("GET", `/api/devices/${d.id}/metrics?hours=1`)).points; } catch {} }));
+      await Promise.all(cache.filter((d) => d.hostKeys).map(async (d) => {
+        try { hist[d.id] = (await api("GET", `/api/devices/${d.id}/metrics?hours=1`)).points; } catch {}
+        try { jobsBy[d.id] = (await api("GET", `/api/devices/jobs?device=${encodeURIComponent(d.id)}&limit=8`)).jobs; } catch {}
+      }));
       if (!document.querySelector(".lab")) render(cache);
     } catch (e) { msg(e.message, true); }
   }
@@ -182,6 +204,7 @@
     try {
       if (act === "trust") { msg("지문을 저장하고 사양을 수집하는 중…"); await api("POST", `/api/devices/${id}/trust`, { fingerprint: b.dataset.fp }); msg("신뢰했습니다."); }
       if (act === "probe") { msg("사양을 수집하는 중…"); await api("POST", `/api/devices/${id}/probe`); msg("수집했습니다."); }
+      if (act === "stopjob") { msg("기기 작업을 멈추는 중…"); await api("POST", `/api/devices/${id}/jobs/${b.dataset.job}/stop`); msg("멈췄습니다."); }
       if (act === "toggle") await api("PATCH", `/api/devices/${id}`, { enabled: !d.enabled });
       if (act === "labels") {
         const card = b.closest(".card");

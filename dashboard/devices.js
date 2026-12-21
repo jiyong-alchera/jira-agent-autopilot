@@ -2,6 +2,7 @@
 // 기기에는 로그인·토큰을 두지 않는다. 비밀번호 인증은 쓰지 않는다(BatchMode).
 const fs = require("fs");
 const monitorLib = require("./lib-monitor");
+const { groupRemoteJobs } = require("./device-jobs");
 const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
@@ -112,7 +113,7 @@ else
   command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | sed 's/ //g; s/^/gpu=/'
 fi
 df -Pk "$HOME" 2>/dev/null | awk 'NR==2{gsub("%","",$5); print "disk="$5}'
-echo "jobs=$(ps -axo command 2>/dev/null | grep -c '[a]utopilot-worker/')"
+echo "jobs=$(ps -axo command 2>/dev/null | grep -c '[a]w-job:')"
 echo "metrics=ok"
 echo "@@ps"
 ps -axo pid=,ppid=,pcpu=,rss=,etime=,command= 2>/dev/null
@@ -150,7 +151,10 @@ function buildLoad(text, m) {
   const procs = monitorLib.parsePs(splitPs(text)[1]);
   const shells = new Set(procs.filter((p) => /^sh -s$/.test(p.cmd.trim())).map((p) => p.pid));
   const mine = procs.filter((p) => !shells.has(p.pid) && !shells.has(p.ppid));
-  const { groups, other } = monitorLib.groupProcesses(mine);
+  const { jobs, rest } = groupRemoteJobs(mine);
+  const local = monitorLib.groupProcesses(rest);
+  const groups = [...jobs, ...local.groups].sort((a, b) => (b.cpu - a.cpu) || (b.rss - a.rss));
+  const other = local.other;
   const ap = groups.reduce((a, g) => ({ cpu: a.cpu + g.cpu, rss: a.rss + g.rss, count: a.count + g.count }), { cpu: 0, rss: 0, count: 0 });
   const cores = m.cores || 1;
   const system = { cores, load1: m.load1 || 0, load5: m.load5 || 0, load15: m.load15 || 0, memFreePct: m.memFreePct, memTotal: m.memTotal, swap: m.swap || { total: null, used: null },
@@ -258,6 +262,7 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
   const history = new Map();
   const live = new Map();
   const loads = new Map();
+  let jobInfo = null;
   const mfile = (id) => path.join(metricsDir, `${id}.json`);
   for (const d of list) { try { history.set(d.id, JSON.parse(fs.readFileSync(mfile(d.id), "utf8")).filter((p) => now() - p.at < METRICS_KEEP_MS)); } catch { history.set(d.id, []); } }
   let lastFlush = now();
@@ -391,7 +396,11 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     const since = now() - windowMs;
     const hist = (history.get(id) || []).filter((p) => p.t && p.at >= since)
       .map(({ t, load1, apCpu, otherCpu, apRss, otherRss, memFreePct }) => ({ t, load1, apCpu, otherCpu, apRss, otherRss, memFreePct }));
-    return { ...(last || {}), history: hist, live: live.get(id) || null };
+    const groups = last && last.groups ? last.groups.map((g) => {
+      const j = g.jobId && jobInfo ? jobInfo(g.jobId) : null;
+      return j ? { ...g, phases: j.phase ? [j.phase] : g.phases, cmd: j.cmd, startedAt: j.startedAt } : g;
+    }) : undefined;
+    return { ...(last || {}), ...(groups ? { groups } : {}), history: hist, live: live.get(id) || null };
   }
 
   function metrics(id, { hours = 1 } = {}) {
@@ -406,7 +415,7 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     return out;
   }
 
-  return { list: () => list.map(pub), get: (id) => pub(find(id)), add, trust, probe, update, remove, probeAll, sample, sampleAll, metrics, load, flushMetrics: () => flushMetrics(true), knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
+  return { list: () => list.map(pub), get: (id) => pub(find(id)), raw: (id) => find(id) || null, setJobInfo: (fn) => { jobInfo = fn; }, add, trust, probe, update, remove, probeAll, sample, sampleAll, metrics, load, flushMetrics: () => flushMetrics(true), knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
 }
 
 function mountDevices(app, { devices, publicDir }) {

@@ -732,6 +732,9 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | GET | `/api/devices/:id/metrics?hours=1` | 실시간 지표 이력(최대 24시간). 목록 API 의 각 기기에는 마지막 표본 `live` 와 바쁨 사유 `busy` 가 붙는다 |
 | PATCH | `/api/devices/:id` | `name · labels · enabled · workDir · maxJobs` 만 변경(host · user 는 바꿀 수 없음 — 삭제 후 다시 추가) |
 | DELETE | `/api/devices/:id` | 기기 삭제와 전용 known_hosts 의 그 호스트 키 제거 |
+| POST | `/api/devices/:id/run` | 원격 실행(이 맥 루프백 요청만, 아니면 403). body `{project, key, cmd, src, phase?, timeoutSec?, sync?}` — `src`(이 맥의 `repos/` 아래 작업 폴더)를 기기 `~/<workDir>/<project>/<key>/` 로 동기화한 뒤 `cmd` 를 돌린다. 응답은 평문 스트림이고 끝 줄이 `@@exit <코드>`. 호출 쪽 연결이 끊기면 기기 작업도 멈춘다. 기기 꺼짐 · 연결 안 됨 · 동시 실행 상한(`maxJobs`) · 같은 카드 실행 중이면 409 |
+| GET | `/api/devices/jobs?device=&limit=50` | 원격 실행 기록(최근순, 최대 200건 보관) |
+| POST | `/api/devices/:id/jobs/:jobId/stop` | 실행 중인 원격 작업의 프로세스 그룹을 멈춘다(TERM → 3초 뒤 KILL) |
 | GET | `/api/console/conversations/:id` | 대화와 요청 전체(`?events=1` 이면 실행 과정 포함) |
 | GET | `/api/console/sessions` | 이어받을 수 있는 **Claude 로컬 세션**(`~/.claude/projects` 중 loop-work 아래에서 시작된 것) — 기본은 사람이 터미널에서 연 대화형 세션(`entrypoint=cli`)만, `?all=1` 이면 헤드리스 실행까지. 제목(ai-title)·마지막 활동·`busy`(2분 안에 쓰임)·이미 이어받은 `conversation` |
 | GET | `/api/console/backends` | 콘솔 엔진 목록과 사용 가능 여부(`claude` · `command`) |
@@ -1104,13 +1107,19 @@ tail -f loop-plan.log loop-build.log
 
 ### 7.7 실행 장비 — 사내 기기에서 빌드 · 테스트
 
-claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사내 기기(Windows 버그 → Windows PC, GPU 실측 → GPU PC)에서 빌드 · 테스트만 SSH 로 돌리는 구조의 1단계입니다. 대시보드 제목 옆 **[실행 장비]**(`/devices`)에서 관리합니다. 지금은 기기 등록 · 사양 수집 · 리소스 관제까지이고, 원격 실행(`remote-run`)과 카드별 기기 배정은 다음 단계입니다.
+claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사내 기기(Windows 버그 → Windows PC, GPU 실측 → GPU PC)에서 빌드 · 테스트만 SSH 로 돌리는 구조의 1단계입니다. 대시보드 제목 옆 **[실행 장비]**(`/devices`)에서 관리합니다. 지금은 기기 등록 · 사양 수집 · 리소스 관제 · 원격 실행(`remote-run`)까지이고, 카드별 기기 배정과 에이전트 지시문 연동은 다음 단계입니다.
 
 - **준비(기기마다 한 번, 사람이):** SSH 켜기(macOS 「원격 로그인」, Linux `sshd`), 이 맥의 공개키를 그 기기 계정의 `~/.ssh/authorized_keys` 에 넣기. 비밀번호 인증은 쓰지 않습니다(`BatchMode=yes`). 전용 계정(예: `autopilot`)을 권합니다.
 - **추가:** 호스트 · 계정(· 포트 · 키 · 라벨)을 넣으면 `ssh-keyscan` 으로 호스트 키를 받아 지문을 보여 줍니다. 이 맥의 `~/.ssh/known_hosts` 에 같은 키가 있으면 「이 맥 known_hosts 와 일치」가 붙습니다. **[이 지문 신뢰]** 를 눌러야 전용 known_hosts(`repos/.state/devices/known_hosts`)에 저장하고 접속합니다. 이후 접속은 `StrictHostKeyChecking=yes` 라 키가 바뀌면 「호스트 키 바뀜」으로 멈춥니다.
 - **사양 수집:** 고정 스크립트(`devices.js` 의 `PROBE_SCRIPT`)만 `ssh … sh -s` 로 보내 OS · 버전 · CPU 구조 · 코어 · 메모리 · 남은 디스크 · GPU · 도구 버전(node · npm · git · gh · go · java · python3 · docker · dotnet · cargo · claude · Isaac Sim)을 모읍니다. 등록 때, [사양 다시 수집], 그리고 30분마다(켜진 기기만) 돕니다. 실행에 실패한 도구(macOS 의 java · python3 껍데기 등)는 없는 것으로 칩니다.
 - **매칭 능력(`capabilities`):** 사양에서 자동으로 `os=mac|linux`, `arch=arm64|x64`, `gpu`(Apple · Intel 내장 GPU 제외), `tool:<이름>` 을 만들고, 사람이 붙인 라벨(예: `a6000`, `qa-device`)을 더합니다. 다음 단계의 기기 배정이 이것과 카드의 조건을 맞춥니다.
-- **리소스 관제:** 켜진 기기마다 1분 간격으로 고정 스크립트(`METRICS_SCRIPT`)를 돌려 CPU 사용률, 부하 평균(1 · 5 · 15분), 메모리 사용률(macOS 는 `memory_pressure` 기준), 홈 디스크 사용률, NVIDIA GPU 사용률 · 메모리, 그 기기에서 도는 오토파일럿 실행 수(`autopilot-worker/` 경로 프로세스)를 모읍니다. 표본 하나에 1~2초 걸리고, SSH 연결은 `ControlMaster`(`~/.ssh/aw-%C`, 3분 유지)로 재사용합니다. 이력은 최근 24시간만 `repos/.state/devices/metrics/<id>.json` 에 5분마다 저장합니다. 지표와 함께 그 기기의 프로세스 목록(`ps`)도 받아 이 맥 부하 패널과 같은 규칙(`lib-monitor.js`)으로 오토파일럿 작업과 기타로 나눕니다(수집에 쓴 셸과 그 자식은 제외). 오토파일럿 작업이 돌고 있는 기기는 15초, 쉬는 기기는 1분 간격으로 수집합니다. [실행 장비] 화면에는 기기마다 사용률 막대와 최근 1시간 CPU · 메모리 추이(마우스를 올리면 그 시각 값)가 나오고, 대시보드 「오토파일럿 부하」 패널 위에는 **이 맥 | 기기 …** 탭이 생겨 기기를 고르면 같은 패널(요약 4칸 · CPU 추이 · 작업별 표)이 그 기기 데이터로 그려집니다(기기 탭은 15초 갱신, 추이는 최근 1시간). 남은 프로세스 [정리] 는 아직 이 맥에서만 됩니다. CPU · 메모리 90% 이상이거나 디스크 95% 이상이면 「바쁨」으로 표시하고, 다음 단계의 기기 배정이 잠시 건너뜁니다. 수집이 실패하면 「연결 안 됨」, 다시 닿으면 「연결됨」으로 돌아옵니다.
+- **리소스 관제:** 켜진 기기마다 1분 간격으로 고정 스크립트(`METRICS_SCRIPT`)를 돌려 CPU 사용률, 부하 평균(1 · 5 · 15분), 메모리 사용률(macOS 는 `memory_pressure` 기준), 홈 디스크 사용률, NVIDIA GPU 사용률 · 메모리, 그 기기에서 도는 원격 실행 수(`aw-job:` 태그가 붙은 프로세스)를 모읍니다. 표본 하나에 1~2초 걸리고, SSH 연결은 `ControlMaster`(`~/.ssh/aw-%C`, 3분 유지)로 재사용합니다. 이력은 최근 24시간만 `repos/.state/devices/metrics/<id>.json` 에 5분마다 저장합니다. 지표와 함께 그 기기의 프로세스 목록(`ps`)도 받아 원격 실행 작업(태그가 붙은 프로세스와 그 자손)을 카드별로 묶고, 나머지는 이 맥 부하 패널과 같은 규칙(`lib-monitor.js`)으로 나눕니다(수집에 쓴 셸과 그 자식은 제외). 작업별 표의 단계(`phase`) · 명령은 원격 실행 기록에서 가져옵니다. 오토파일럿 작업이 돌고 있는 기기는 15초, 쉬는 기기는 1분 간격으로 수집합니다. [실행 장비] 화면에는 기기마다 사용률 막대와 최근 1시간 CPU · 메모리 추이(마우스를 올리면 그 시각 값)가 나오고, 대시보드 「오토파일럿 부하」 패널 위에는 **이 맥 | 기기 …** 탭이 생겨 기기를 고르면 같은 패널(요약 4칸 · CPU 추이 · 작업별 표)이 그 기기 데이터로 그려집니다(기기 탭은 15초 갱신, 추이는 최근 1시간). 기기의 작업은 [실행 장비] 화면 「최근 원격 실행」의 **[중지]** 로 멈춥니다(이 맥의 남은 프로세스 [정리] 와는 별개). CPU · 메모리 90% 이상이거나 디스크 95% 이상이면 「바쁨」으로 표시하고, 다음 단계의 기기 배정이 잠시 건너뜁니다. 수집이 실패하면 「연결 안 됨」, 다시 닿으면 「연결됨」으로 돌아옵니다.
+- **원격 실행(`bin/remote-run`):** 작업 폴더에서 `remote-run --device <id|이름> -- <명령>` 을 부르면 그 폴더를 기기로 동기화하고 명령을 돌려, 출력은 그대로 흘리고 기기 쪽 종료 코드로 끝납니다. `remote-run --list` 는 등록된 기기 · 능력 · 바쁨 여부를 보여 줍니다.
+  - **기본값:** 기기는 `$AW_DEVICE`(기기가 하나면 생략 가능), 카드 키 · 프로젝트는 `$AW_KEY` · `$AW_PROJECT` 또는 폴더 이름(`<repo>-<KEY>`), 단계는 `$AW_PHASE`(기본 `build`), 제한 시간 `--timeout`(기본 1800초, 최대 3시간), 대시보드 주소는 `$AW_DASHBOARD_URL`(기본 `http://localhost:4317`). `--no-sync` 는 동기화를 건너뜁니다.
+  - **동기화:** `rsync -az --delete` 로 보내되 `.git/` · `node_modules/` · `.next/` · `.turbo/` · `.gradle/` · `build/` · `dist/` · `target/` 는 빼고, 기기 쪽에서 설치 · 빌드한 그 폴더들은 지우지 않습니다. 의존성 설치(`npm ci` 등)는 기기에서 명령으로 돌립니다.
+  - **기기 쪽 실행:** 작업 폴더로 이동해 `/bin/bash -lc '<명령>'` 으로 바꿔 끼우고(PATH 에 `~/.local/bin` · Homebrew · Go 추가), 그 pid 를 `.aw-run.pid` 에 적습니다. 제한 시간을 넘기거나 호출이 끊기거나 [중지]를 누르면 그 프로세스 그룹을 멈춥니다. 종료 코드: 동기화 실패 98, 작업 폴더 이동 실패 97, 시간 초과 124, 중지 130.
+  - **제약:** `src` 는 이 맥 `repos/` 아래 폴더만, 카드 키는 `ABC-123` 형식만 받습니다. 기기마다 동시 실행은 `maxJobs`(기본 1), 같은 카드는 한 번에 하나.
+  - **기록:** `repos/.state/devices/jobs.json`(최근 200건). 서버가 재시작되면 실행 중이던 기록은 「결과 모름(lost)」으로 바뀝니다.
 - **상태:** `host-key-pending`(지문 확인 필요) · `online` · `offline` · `auth-failed`(키 인증 실패) · `host-key-changed`.
 - **기록:** `repos/.state/devices/devices.json`(커밋되지 않음). 비밀번호 · 토큰은 저장하지 않습니다.
 - Windows 기기는 아직 사양 수집을 지원하지 않습니다(다음 단계에서 PowerShell 판 추가).
@@ -1142,6 +1151,7 @@ loop-work/                     # (= 저장소 루트)
 ├─ DOCUMENTATION.md            # (이 문서)
 ├─ LOOP-GUIDE.md               # 루프 사용 가이드
 ├─ run-jira-agent.sh          # 카드 1개 처리 (plan/build)
+├─ bin/remote-run              # 작업 폴더를 실행 장비로 동기화하고 그 기기에서 명령 실행(대시보드 API 사용)
 ├─ run-review.sh               # 카드의 build PR 자동 리뷰 (review)
 ├─ run-review-loop.sh          # 한 PR 을 승인될 때까지 '반영→재리뷰' 반복 (대시보드 '승인까지 루프')
 ├─ detect-cards.sh             # 대상 카드 탐지 (plan/build/review)
@@ -1176,6 +1186,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ console.js               # 오토파일럿 콘솔 허브 · 엔진 어댑터 · Claude 로컬 세션 목록 · 연동 규격(manifest)
    ├─ console-routes.js        # 콘솔 HTTP 라우트(/console · /api/console/*)
    ├─ devices.js               # 실행 장비: SSH 기기 등록 · 호스트 키 확인 · 사양 수집 · /api/devices
+   ├─ device-jobs.js           # 원격 실행: 작업 폴더 동기화(rsync) · SSH 실행 · 작업 기록 · 중지 · /api/devices/:id/run
    ├─ console-guide.md         # 콘솔 엔진에 붙는 시스템 프롬프트(규칙·API 안내)
    ├─ lib-docker.js            # 끝난 카드의 Docker 자원(컨테이너 · 볼륨 · 이미지) 고르기 · 지우기
    ├─ slack-socket.js          # Slack 버튼 클릭 수신(Socket Mode) → 대시보드 API 실행
@@ -1212,7 +1223,7 @@ loop-work/                     # (= 저장소 루트)
   `.gitignore`로 커밋에서 제외됩니다.
 - `credentials.json`은 로컬 평문 저장(권한 600). 공용 PC에서는 사용을 피하세요.
 - 대시보드는 기본으로 **모든 주소에서 접속을 받고 인증이 없습니다**(사내망의 누구나 열 수 있음). 특히 [오토파일럿 콘솔](#76-오토파일럿-콘솔--대화로-제어-에이전트-앱-연동)은 이 PC 사용자 권한으로 엔진(claude, 권한 모드는 사용자 설정)을 실행시키므로, 믿을 수 없는 네트워크에서는 `HOST=127.0.0.1` 또는 `CONSOLE_TOKEN` 을 켜세요. 인터넷에 포트를 직접 열지 마세요(필요하면 인증이 있는 터널).
-- [실행 장비](#77-실행-장비--사내-기기에서-빌드--테스트)는 이 맥의 SSH 키로 사내 기기에 접속합니다. 받는 주소는 사설 IP · `*.local` 뿐이고, 호스트 키는 화면에서 지문을 확인한 뒤에만 신뢰하며, 지금 기기로 보내는 명령은 고정된 사양 수집 · 지표 수집 스크립트뿐입니다. 대시보드에 인증이 없으므로 사내망의 누구나 기기를 추가 · 수집할 수 있다는 점에 유의하세요(원격 실행 단계에서 토큰 필수로 바꿀 예정).
+- [실행 장비](#77-실행-장비--사내-기기에서-빌드--테스트)는 이 맥의 SSH 키로 사내 기기에 접속합니다. 받는 주소는 사설 IP · `*.local` 뿐이고, 호스트 키는 화면에서 지문을 확인한 뒤에만 신뢰하며, 사양 수집 · 지표 수집은 고정 스크립트만 보냅니다. 원격 실행(`POST /api/devices/:id/run`)은 기기에서 임의 명령을 돌리므로 **이 맥 안(루프백)에서 온 요청만** 받고, 프록시 헤더(`X-Forwarded-For`)가 붙은 요청은 거절합니다. 동기화 원본은 `repos/` 아래 작업 폴더로 제한합니다. 대시보드에 인증이 없으므로 사내망의 누구나 기기 추가 · 수집 · 작업 중지는 할 수 있다는 점에 유의하세요.
 - Sentry 자동 처리의 환경 접근 정보(`env-access/`)는 로컬 평문(권한 600, gitignore)이며 Jira·PR 로 나가지 않습니다. 에이전트에게는
   '조회·재현만' 을 지시하지만 **프롬프트 지시일 뿐 기술적 차단이 아니므로**, 특히 prod 는 반드시 **읽기 전용 계정**으로 등록하세요.
 - `work.env`는 대상 repo로 복사되므로, 대상 repo의 `.gitignore`가 해당 파일명을 막는지 확인하세요(이중 안전).

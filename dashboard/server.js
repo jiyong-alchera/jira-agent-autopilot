@@ -2522,6 +2522,10 @@ consoleRoutes.mountConsole(app, { hub: consoleApp.hub, publicDir: path.join(ROOT
 // 실행 장비 — SSH 키로 접속하는 사내 기기 목록과 사양. 화면: /devices
 const devicesMod = require("./devices");
 const devices = devicesMod.createDevices({ stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices") });
+const deviceJobsMod = require("./device-jobs");
+const deviceJobs = deviceJobsMod.createDeviceJobs({ devices, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), srcRoot: path.join(SCRIPTS_DIR, "repos") });
+devices.setJobInfo((id) => deviceJobs.find(id));
+deviceJobsMod.mountDeviceJobs(app, { jobs: deviceJobs });
 devicesMod.mountDevices(app, { devices, publicDir: path.join(ROOT, "public") });
 setInterval(() => { devices.probeAll().catch((e) => console.warn("[devices] 사양 수집 실패:", e.message)); }, devicesMod.PROBE_INTERVAL_MS).unref?.();
 // 실시간 지표(CPU · 메모리 · 디스크 · GPU · 프로세스)는 1분(작업 중이면 15초)마다, 최근 24시간 보관
