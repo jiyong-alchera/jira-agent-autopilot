@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>실행 장비 · 오토파일럿</title>
+<style>
+  :root { --bg:#f7f7f8; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#dcdce0; --accent:#2f5bd3; --ok:#1d7a3a; --bad:#b3261e; --warn:#8a5a00; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#17181a; --card:#212226; --ink:#ececef; --muted:#a2a2a8; --line:#3a3b40; --accent:#7ea2ff; --ok:#6fd08c; --bad:#ff8a80; --warn:#f0c060; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  main { max-width:1100px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h2 { font-size:16px; margin:28px 0 10px; }
+  .hint { color:var(--muted); font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:10px 0; }
+  form { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; align-items:end; }
+  label { display:grid; gap:4px; font-size:13px; font-weight:600; }
+  input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font-size:16px; }
+  button { font:inherit; color:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); cursor:pointer; font-weight:600; min-height:40px; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .head { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; align-items:baseline; }
+  .st { font-weight:700; }
+  .st.online { color:var(--ok); } .st.offline,.st.auth-failed,.st.host-key-changed { color:var(--bad); } .st.host-key-pending,.st.trusted { color:var(--warn); }
+  .tag { display:inline-block; font-size:12px; padding:1px 8px; border-radius:999px; border:1px solid var(--line); margin:2px 4px 2px 0; }
+  dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 14px; margin:10px 0; font-size:14px; }
+  dt { color:var(--muted); } dd { margin:0; overflow-wrap:anywhere; }
+  code { font-family:ui-monospace,Menlo,monospace; font-size:13px; overflow-wrap:anywhere; }
+  .keys { border-left:3px solid var(--warn); padding:8px 12px; margin:10px 0; }
+  .err { color:var(--bad); font-size:14px; }
+  #msg { min-height:20px; font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+<h1>실행 장비</h1>
+<p class="hint">오토파일럿이 SSH 키로 접속해 빌드·테스트를 돌릴 사내 기기입니다. 기기에는 로그인·토큰을 두지 않고, 비밀번호 인증은 쓰지 않습니다. 이 맥의 공개키가 기기의 <code>~/.ssh/authorized_keys</code>에 있어야 합니다.</p>
+
+<h2>기기 추가</h2>
+<div class="card">
+<form id="add">
+  <label>이름<input name="name" placeholder="예: 맥북 1"></label>
+  <label>호스트(사내망 IP)<input name="host" required placeholder="192.168.2.10"></label>
+  <label>계정<input name="user" required autocomplete="off"></label>
+  <label>포트<input name="port" inputmode="numeric" placeholder="22"></label>
+  <label>SSH 키(선택)<input name="keyPath" placeholder="~/.ssh/id_ed25519"></label>
+  <label>라벨(쉼표)<input name="labels" placeholder="qa-device, a6000"></label>
+  <button class="primary" type="submit" id="add-btn">호스트 키 받기</button>
+</form>
+<p class="hint">추가하면 먼저 기기의 호스트 키 지문을 보여 줍니다. 지문을 확인하고 [이 지문 신뢰]를 눌러야 접속과 사양 수집을 시작합니다.</p>
+</div>
+<div id="msg" role="status"></div>
+
+<h2>등록된 기기</h2>
+<div id="list"><p class="hint">불러오는 중…</p></div>
+</main>
+<script>
+{
+  const $ = (s) => document.querySelector(s);
+  const esc = (x) => String(x ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const ST = { online: "연결됨", offline: "연결 안 됨", "auth-failed": "키 인증 실패", "host-key-changed": "호스트 키 바뀜", "host-key-pending": "지문 확인 필요", trusted: "확인됨 · 수집 대기" };
+  const when = (t) => t ? new Date(t).toLocaleString("ko-KR") : "-";
+  const msg = (t, bad) => { const m = $("#msg"); m.textContent = t || ""; m.className = bad ? "err" : "hint"; };
+
+  async function api(method, url, body) {
+    const r = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({ ok: false, message: `HTTP ${r.status}` }));
+    if (!r.ok || j.ok === false) throw new Error(j.message || `HTTP ${r.status}`);
+    return j;
+  }
+
+  function specRows(s) {
+    if (!s) return "";
+    const tools = Object.entries(s.tools || {}).map(([k, v]) => `<span class="tag" title="${esc(v)}">${esc(k)}</span>`).join("") || "-";
+    return `<dl>
+      <dt>OS</dt><dd>${esc(s.os)} ${esc(s.osVersion)} · ${esc(s.arch)}</dd>
+      <dt>CPU · 메모리</dt><dd>${esc(s.cpus)}코어 · ${esc(s.memGB)}GB</dd>
+      <dt>남은 디스크</dt><dd>${esc(s.diskFreeGB)}GB</dd>
+      <dt>GPU</dt><dd>${esc((s.gpus || []).join(", ") || "-")}</dd>
+      <dt>도구</dt><dd>${tools}</dd>
+    </dl>`;
+  }
+
+  function render(devs) {
+    if (!devs.length) { $("#list").innerHTML = `<p class="hint">아직 등록된 기기가 없습니다.</p>`; return; }
+    $("#list").innerHTML = devs.map((d) => `
+      <div class="card" data-id="${esc(d.id)}">
+        <div class="head"><strong>${esc(d.name)}</strong><span class="st ${esc(d.status)}">${esc(ST[d.status] || d.status)}${d.enabled ? "" : " · 꺼짐"}</span></div>
+        <div class="hint"><code>${esc(d.user)}@${esc(d.host)}:${esc(d.port)}</code> · 작업 폴더 <code>~/${esc(d.workDir)}</code> · 마지막 수집 ${esc(when(d.lastProbeAt))}</div>
+        ${d.pendingHostKeys ? `<div class="keys"><strong>호스트 키 지문을 확인하세요</strong>${d.pendingHostKeys.map((k) => `
+          <div class="row"><code>${esc(k.type)} ${esc(k.fingerprint)}</code>${k.inUserKnownHosts ? `<span class="tag">이 맥 known_hosts 와 일치</span>` : ""}
+          <button data-act="trust" data-fp="${esc(k.fingerprint)}">이 지문 신뢰</button></div>`).join("")}</div>` : ""}
+        ${d.lastError ? `<p class="err">${esc(d.lastError)}</p>` : ""}
+        ${specRows(d.specs)}
+        <div class="hint">매칭 능력: ${(d.capabilities || []).map((c) => `<span class="tag">${esc(c)}</span>`).join("") || "-"}</div>
+        <div class="row" style="margin-top:10px">
+          <button data-act="probe" ${d.hostKeys ? "" : "disabled"}>사양 다시 수집</button>
+          <button data-act="labels">라벨 수정</button>
+          <button data-act="toggle">${d.enabled ? "끄기" : "켜기"}</button>
+          <button data-act="remove">삭제</button>
+        </div>
+      </div>`).join("");
+  }
+
+  let cache = [];
+  async function load() { try { cache = (await api("GET", "/api/devices")).devices; render(cache); } catch (e) { msg(e.message, true); } }
+
+  $("#add").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    $("#add-btn").disabled = true; msg("호스트 키를 받는 중…");
+    try { await api("POST", "/api/devices", f); e.target.reset(); msg("추가했습니다. 아래에서 지문을 확인하세요."); await load(); }
+    catch (er) { msg(er.message, true); }
+    finally { $("#add-btn").disabled = false; }
+  });
+
+  $("#list").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-act]"); if (!b) return;
+    const id = b.closest("[data-id]").dataset.id;
+    const d = cache.find((x) => x.id === id);
+    const act = b.dataset.act;
+    b.disabled = true;
+    try {
+      if (act === "trust") { msg("지문을 저장하고 사양을 수집하는 중…"); await api("POST", `/api/devices/${id}/trust`, { fingerprint: b.dataset.fp }); msg("신뢰했습니다."); }
+      if (act === "probe") { msg("사양을 수집하는 중…"); await api("POST", `/api/devices/${id}/probe`); msg("수집했습니다."); }
+      if (act === "toggle") await api("PATCH", `/api/devices/${id}`, { enabled: !d.enabled });
+      if (act === "labels") {
+        const card = b.closest(".card");
+        if (!card.querySelector(".lab")) {
+          card.insertAdjacentHTML("beforeend", `<form class="lab row" style="margin-top:10px"><input name="labels" value="${esc((d.labels || []).join(", "))}" aria-label="라벨"><button class="primary">저장</button></form>`);
+          card.querySelector(".lab").addEventListener("submit", async (ev) => { ev.preventDefault(); try { await api("PATCH", `/api/devices/${id}`, { labels: ev.target.labels.value }); msg("라벨을 저장했습니다."); await load(); } catch (er) { msg(er.message, true); } });
+        }
+        b.disabled = false; return;
+      }
+      if (act === "remove") {
+        if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "한 번 더 누르면 삭제"; b.disabled = false; return; }
+        await api("DELETE", `/api/devices/${id}`); msg("삭제했습니다.");
+      }
+      await load();
+    } catch (er) { msg(er.message, true); await load(); }
+  });
+
+  load();
+}
+</script>
+</body>
+</html>

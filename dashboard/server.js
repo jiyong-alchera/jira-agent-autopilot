@@ -2519,6 +2519,12 @@ consoleRoutes.mountConsole(app, { hub: consoleApp.hub, publicDir: path.join(ROOT
   }
 }
 
+// 실행 장비 — SSH 키로 접속하는 사내 기기 목록과 사양. 화면: /devices
+const devicesMod = require("./devices");
+const devices = devicesMod.createDevices({ stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices") });
+devicesMod.mountDevices(app, { devices, publicDir: path.join(ROOT, "public") });
+setInterval(() => { devices.probeAll().catch((e) => console.warn("[devices] 사양 수집 실패:", e.message)); }, devicesMod.PROBE_INTERVAL_MS).unref?.();
+
 // 파일 브리지 — ~/autopilot-bridge/inbox 의 .json 명령을 콘솔로 실행하고 outbox 에 결과를 쓴다. CONSOLE_BRIDGE=0 이면 끔.
 let consoleBridge = null;
 if (process.env.CONSOLE_BRIDGE !== "0") {
