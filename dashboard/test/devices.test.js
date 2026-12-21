@@ -198,5 +198,6 @@ test("buildLoad: 기기 ps 를 이 맥 부하 패널 모양으로", () => {
   assert.strictEqual(ld.groups.length, 1);
   assert.strictEqual(ld.groups[0].key, "AML-1");
   assert.strictEqual(ld.autopilot.cpu, 75);
-  assert.strictEqual(ld.other.cpu, 3, "수집 셸과 그 자식(ps)은 빼고 센다");
+  assert.strictEqual(ld.other.cpu, 85, "기타 CPU = 전체 20% × 8코어 - 오토파일럿 75");
+  assert.strictEqual(D.buildLoad(text, { ...m, cpu: null }).other.cpu, 3, "전체 사용률이 없으면 프로세스 합(수집 셸과 그 자식은 뺌)");
 });

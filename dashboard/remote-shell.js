@@ -89,11 +89,13 @@ $ps=Get-CimInstance Win32_Process
 "metrics=ok"
 "@@ps"
 $now=Get-Date
+$pc=@{}; try { Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop | ForEach-Object { if($_.IDProcess -gt 0){ $pc[[int]$_.IDProcess]=[int]$_.PercentProcessorTime } } } catch {}
 foreach($p in $ps){
   $e=0; if($p.CreationDate){ $e=[int]($now-$p.CreationDate).TotalSeconds }
   $et='{0}-{1:00}:{2:00}:{3:00}' -f [math]::Floor($e/86400),[math]::Floor(($e%86400)/3600),[math]::Floor(($e%3600)/60),($e%60)
   $cmd=$p.CommandLine; if(!$cmd){ $cmd=$p.Name }
-  "$($p.ProcessId) $($p.ParentProcessId) 0 $([int64]($p.WorkingSetSize/1024)) $et $($cmd -replace '\\s+',' ')"
+  $cp=0; if($pc.ContainsKey([int]$p.ProcessId)){ $cp=$pc[[int]$p.ProcessId] }
+  "$($p.ProcessId) $($p.ParentProcessId) $cp $([int64]($p.WorkingSetSize/1024)) $et $($cmd -replace '\\s+',' ')"
 }
 `;
 

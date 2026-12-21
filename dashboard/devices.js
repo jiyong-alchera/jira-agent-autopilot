@@ -157,9 +157,10 @@ function buildLoad(text, m) {
   const { jobs, rest } = groupRemoteJobs(mine);
   const local = monitorLib.groupProcesses(rest);
   const groups = [...jobs, ...local.groups].sort((a, b) => (b.cpu - a.cpu) || (b.rss - a.rss));
-  const other = local.other;
   const ap = groups.reduce((a, g) => ({ cpu: a.cpu + g.cpu, rss: a.rss + g.rss, count: a.count + g.count }), { cpu: 0, rss: 0, count: 0 });
   const cores = m.cores || 1;
+  // 「기타」 CPU 는 기기 전체 사용률에서 오토파일럿 몫을 뺀 값 — 프로세스별 합은 짧게 뜬 프로세스 · 커널 시간을 놓친다.
+  const other = m.cpu != null ? { ...local.other, cpu: Math.max(0, Math.round((m.cpu * cores - ap.cpu) * 10) / 10) } : local.other;
   const system = { cores, load1: m.load1 || 0, load5: m.load5 || 0, load15: m.load15 || 0, memFreePct: m.memFreePct, memTotal: m.memTotal, swap: m.swap || { total: null, used: null },
     ...monitorLib.loadLevel({ load1: m.load1 || 0, cores, memFreePct: m.memFreePct }) };
   return { t: m.at, system, autopilot: { ...ap, cpu: Math.round(ap.cpu * 10) / 10 }, other, groups };
