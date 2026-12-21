@@ -2681,10 +2681,10 @@ app.post("/api/devices/pick", async (req, res) => {
   try {
     const { cfg, cred } = resolveProject(req);
     const r = await pickForCard({ cfg, cred, key });
-    if (r.pick.device) deviceReservations.reserve(key, r.pick.device.id, { projectId: cfg.id, excludeOs: [], history: [] }); else deviceReservations.release(key);
     // 기기가 에이전트 실행을 받을 수 있으면(에이전트 모드 · claude · gh · 토큰) 코드 개발까지 그 기기에서
     const full = r.pick.device ? devices.list().find((x) => x.id === r.pick.device.id) : null;
     const agent = full ? deviceAgent.agentReadiness(full, { tokenSet: !!deviceAgent.readSecrets(DEVICES_STATE).claudeToken }) : null;
+    if (r.pick.device) deviceReservations.reserve(key, r.pick.device.id, { projectId: cfg.id, excludeOs: [], history: [], agent: !!(agent && agent.ready) }); else deviceReservations.release(key);
     res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...r.need, needs: r.needs, cardRepos: r.cardRepos, repoIncompat: r.repoIncompat, ...r.pick, reserved: !!r.pick.device, rejects: r.rejects,
       agent: !!(agent && agent.ready), agentMissing: agent ? agent.missing : [] });
   } catch (e) { fail(res, e); }
