@@ -2530,7 +2530,7 @@ const devicesMod = require("./devices");
 const devices = devicesMod.createDevices({ stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices") });
 const deviceJobsMod = require("./device-jobs");
 const deviceMatch = require("./device-match");
-const deviceReservations = require("./device-reservations").createReservations();
+const deviceReservations = require("./device-reservations").createReservations({ file: path.join(SCRIPTS_DIR, "repos", ".state", "devices", "reservations.json") });
 // 레포별 도구 분석(LLM) — 레포를 등록하면 저절로, 화면 [다시 분석] 으로도
 const projectToolchains = require("./project-toolchains").createProjectToolchains({
   getProject, saveProject, listProjects, normalizeRepos: lib.normalizeRepos, credsOf: getProjectCreds,

@@ -39,3 +39,14 @@ test("예약 이력 · 제외 OS 는 재예약에도 남고, 메인 디바이스
   assert.deepStrictEqual(r.get("A-1").excludeOs, ["windows"]); assert.strictEqual(r.get("A-1").projectId, "p");
   assert.strictEqual(r.countOn("win"), 0);
 });
+
+test("예약은 파일에 남아 서버를 다시 만들어도 이어짐", () => {
+  const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "rv-")), "r.json");
+  const a = createReservations({ file: f });
+  a.reserve("A-1", "mac", { projectId: "p" });
+  const b = createReservations({ file: f });
+  assert.strictEqual(b.get("A-1").deviceId, "mac");
+  b.release("A-1");
+  assert.strictEqual(createReservations({ file: f }).get("A-1"), null);
+});
