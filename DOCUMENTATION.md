@@ -228,7 +228,7 @@ Sentry 가 잡은 에러를 **「Sentry 작동 업무 처리」 에픽의 하위
      - 즉 plan·review 모두 카드 텍스트뿐 아니라 첨부(이미지·문서)를 추론에 활용한다. review 는 PR diff·Jira 텍스트에 더해 **연동 이슈 첨부**까지 대조한다.
      - **다운로드 캐시**: 첨부는 불변(같은 `id`=같은 파일)이라 **이미 받아둔 파일이 크기까지 같으면 재다운로드하지 않는다**(`fetchAttachmentTo`). 주기마다 같은 이미지·문서를 다시 받던 낭비 제거.
      - **재리뷰에서는 다시 열지 않는다**: [증분 재리뷰](#43b-run-reviewsh-pr-자동-리뷰) 모드면 "첨부는 직전 리뷰에서 이미 검토했고 바뀌지 않았으니 다시 열지 말라"고 지시하고 **경로만 한 줄로** 알려준다(새 코멘트가 특정 첨부를 지목할 때만 그 파일 하나만 `Read`). 이미지 1장이 수천 토큰이라 회차마다 최대 10장을 다시 읽던 비용이 사라진다.
-   - **plan 프롬프트**: 담당자·트리거(`claude-work` 라벨 또는 텍스트)·상태 조건을 먼저 확인하고, 충족 시 질문 코멘트 작성 + `claude-planned` 라벨 추가. **질문마다 바로 아래 줄에 `💡 제안: <제안 답변> (근거: <한 줄>)` 을 함께 적도록 지시**한다 — 담당자가 판단만 하면 되도록 코드베이스 근거에 기반한 결론을 제시하고, 대시보드는 이 줄을 파싱해 답변란을 채운다(4.5 · `lib.parseSuggestedAnswers`). 이어 **카드+plan 내용에 맞는 '타겟(작업) 브랜치' 이름**(`feat/<KEY>-<슬러그>`)을 정해 Jira 코멘트(`🌿 타겟 브랜치: <이름>`)+`claude-branched` 라벨로 남기고 `TARGET_BRANCH: <이름>` 을 출력한다. **plan 성공 후 스크립트가 그 브랜치를 각 repo 원격에 base 에서 분기·push** 한다(build 가 이 브랜치로 작업). 못 파싱하면 `feat/<KEY>-work` 폴백.
+   - **plan 프롬프트**: 담당자·트리거(`claude-work` 라벨 또는 텍스트)·상태 조건을 먼저 확인하고, 충족 시 질문 코멘트 작성 + `claude-planned` 라벨 추가. **질문마다 바로 아래 줄에 `💡 제안: <제안 답변> (근거: <한 줄>)` 을 함께 적도록 지시**한다 — 담당자가 판단만 하면 되도록 코드베이스 근거에 기반한 결론을 제시하고, 대시보드는 이 줄을 파싱해 답변란을 채운다(4.5 · `lib.parseSuggestedAnswers`). 이어 **카드+plan 내용에 맞는 '타겟(작업) 브랜치' 이름**(`feat/<KEY>-<슬러그>`)을 정해 Jira 코멘트(`🌿 타겟 브랜치: <이름>`)+`claude-branched` 라벨로 남기고 `TARGET_BRANCH: <이름>` 을 출력한다. **plan 성공 후 스크립트가 그 브랜치를 각 repo 원격에 base 에서 분기·push** 한다(build 가 이 브랜치로 작업). 못 파싱하면 `feat/<KEY>-work` 폴백. 마지막 줄 바로 앞에는 `REQUIRES: <조건>` 또는 `REQUIRES: none` 을 출력해, 이 맥이 아닌 실행 환경(Windows · GPU · docker 등)이 꼭 필요한지 남긴다(build 의 실행 장비 배정에 쓰임, [7.7](#77-실행-장비--사내-기기에서-빌드--테스트)).
    - **build 프롬프트**: 진입 게이트(둘 다 필요) — (a) `claude-answered` 라벨, (b) 담당자 실제 답변 코멘트 — 하나라도 없으면 `SKIP: awaiting answers`. 통과 시 구현 → **PR 전 검증** → 브랜치/커밋/푸시 → PR → 완료 요약 작성 → 상태 전환. env 파일은 절대 커밋 금지 지시 포함. **작업 브랜치는 plan 이 만든 타겟 브랜치**(코멘트 `🌿 타겟 브랜치:` 또는 `claude-branched` 라벨로 인식)를 checkout 해 사용하고(없으면 `feature/<KEY>-…` 폴백), PR 은 base 로 올리되 **본문 맨 위에 `🌿 타겟 브랜치: <이름>` 표시 + PR 에 `claude-branched` 라벨**을 달아 타겟 브랜치 PR 임을 인식 가능하게 한다.
      - **PR 본문(개발 설명)**: PR 생성 시 구조화된 한국어 개발 설명을 `--body-file` 로 작성한다 — `## 개요`(+ Jira 카드 링크/이슈 키) · `## 변경 사항`(무엇을·왜) · `## 구현 상세` · `## 테스트/검증`(실행 명령·결과) · `## 리뷰 포인트/주의사항`. 본문 템플릿(`PR_BODY_INSTR`)은 build·rework 가 공유한다.
      - **완료 요약(label 모드)**: claude 는 **Jira 설명을 직접 수정하지 않고** 요약(변경 내용·PR·브랜치·완료 일시)을 markdown 으로 `SUMMARY_FILE`(`<CLONE_BASE>/.state/<KEY>.summary.md`)에 저장만 한다. build 성공 후 **`append-summary.js` 가 설명 ADF 를 직접 GET → 기존 노드(특히 붙여넣은 이미지 media)를 그대로 둔 채 맨 아래에 `---`+`## 완료 내역`+요약을 append → PUT** 한다(`mdToADF` 로 제목/불릿/표/링크 서식 보존). 재실행 시 기존 '완료 내역' 섹션은 제거 후 재추가(idempotent). **markdown↔ADF 왕복으로 설명을 통째로 다시 쓰면 본문 이미지가 깨지던 문제를 근본 차단.** (text 모드(레거시)는 종전대로 claude 가 트리거 텍스트 위에 작성)
@@ -733,6 +733,7 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | PATCH | `/api/devices/:id` | `name · labels · enabled · workDir · maxJobs` 만 변경(host · user 는 바꿀 수 없음 — 삭제 후 다시 추가) |
 | DELETE | `/api/devices/:id` | 기기 삭제와 전용 known_hosts 의 그 호스트 키 제거 |
 | POST | `/api/devices/:id/run` | 원격 실행(이 맥 루프백 요청만, 아니면 403). body `{project, key, cmd, src, phase?, timeoutSec?, sync?}` — `src`(이 맥의 `repos/` 아래 작업 폴더)를 기기 `~/<workDir>/<project>/<key>/` 로 동기화한 뒤 `cmd` 를 돌린다. 응답은 평문 스트림이고 끝 줄이 `@@exit <코드>`. 호출 쪽 연결이 끊기면 기기 작업도 멈춘다. 기기 꺼짐 · 연결 안 됨 · 동시 실행 상한(`maxJobs`) · 같은 카드 실행 중이면 409 |
+| POST | `/api/devices/pick` | body `{project, key}` — 카드 라벨(`worker-*`) · plan 출력의 `REQUIRES:` · 프로젝트 `deviceRequires` 로 조건을 모으고, 정책(`devicePolicy`)과 기기 상태(연결 · 바쁨 · 동시 실행)로 기기를 고른다. 응답 `{device, requires, sources, local, unmet, reason}` |
 | GET | `/api/devices/jobs?device=&limit=50` | 원격 실행 기록(최근순, 최대 200건 보관) |
 | POST | `/api/devices/:id/jobs/:jobId/stop` | 실행 중인 원격 작업의 프로세스 그룹을 멈춘다(TERM → 3초 뒤 KILL) |
 | GET | `/api/console/conversations/:id` | 대화와 요청 전체(`?events=1` 이면 실행 과정 포함) |
@@ -839,6 +840,8 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | 테스트 명령 | `TEST_CMD` | (없음=자동 감지) | PR 전 실행할 테스트 명령 |
 | 빌드 명령 | `BUILD_CMD` | (없음=자동 감지) | 테스트 없을 때 시도할 빌드 명령 |
 | 프로젝트 규칙 | `PROJECT_RULES_INSTR`(대시보드 `agentRules`, 한 줄에 하나) | (없음) | 레포 문서로 알 수 없는 조직 환경 제약을 모든 에이전트 프롬프트에 붙인다. `lib.projectRulesInstr` 가 `[프로젝트 규칙]` 블록으로 만들어 `server.js scriptEnv`·`lib-project-env.js projectEnv` 가 주입하고, `run-jira-agent.sh` 공통 꼬리말(plan/build/rework/ci/conflict)과 `run-review.sh` 리뷰 프롬프트(위반 시 지적)에 붙는다. 예: GitHub Actions 는 사내 러너 `[self-hosted, Linux, X64, alchera, al2023, default]` 를 쓴다 |
+| 실행 장비 사용 | 대시보드 `devicePolicy` | `required` | build 계열(build · 리뷰 반영 · CI 수정 · 충돌 해소)의 빌드 · 테스트를 [실행 장비]에서 돌릴지. `off` 쓰지 않음 · `required` 카드 조건이 있을 때만 · `prefer` 맞는 기기가 있으면 늘. `run-jira-agent.sh` 가 실행 직전 `POST /api/devices/pick` 으로 기기를 받는다([7.7](#77-실행-장비--사내-기기에서-빌드--테스트)) |
+| 기본 기기 조건 | 대시보드 `deviceRequires`(쉼표 구분) | (없음) | 이 프로젝트 모든 카드에 붙는 기기 조건. 값: `os=mac·linux·windows` · `arch=arm64·x64` · `gpu` · `tool:<도구>` · 기기 라벨 |
 | 이력 파일 | `HISTORY_FILE` | `<WORK_DIR>/history.jsonl` | 처리 이력 기록 파일(대시보드 `/api/history` 가 읽음) |
 | Slack 웹훅 | `SLACK_WEBHOOK_URL` | (없음) | 설정 시 처리 완료/실패 알림 발송, 비면 스킵 |
 | Slack App-Level Token | (자격증명 `slackAppToken`) | (없음) | 알림 버튼 클릭을 받는 Socket Mode 토큰(`xapp-`, scope `connections:write`). 비면 버튼 수신 비활성. **저장 후 대시보드 재시작 시 연결** |
@@ -1107,7 +1110,7 @@ tail -f loop-plan.log loop-build.log
 
 ### 7.7 실행 장비 — 사내 기기에서 빌드 · 테스트
 
-claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사내 기기(Windows 버그 → Windows PC, GPU 실측 → GPU PC)에서 빌드 · 테스트만 SSH 로 돌리는 구조의 1단계입니다. 대시보드 제목 옆 **[실행 장비]**(`/devices`)에서 관리합니다. 지금은 기기 등록 · 사양 수집 · 리소스 관제 · 원격 실행(`remote-run`)까지이고, 카드별 기기 배정과 에이전트 지시문 연동은 다음 단계입니다.
+claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사내 기기(Windows 버그 → Windows PC, GPU 실측 → GPU PC)에서 빌드 · 테스트만 SSH 로 돌리는 구조의 1단계입니다. 대시보드 제목 옆 **[실행 장비]**(`/devices`)에서 관리합니다. 기기 등록 · 사양 수집 · 리소스 관제 · 원격 실행(`remote-run`) · 카드별 기기 배정과 build 에이전트 연동까지 들어 있습니다. Windows 기기(PowerShell 판 수집 · 실행)는 아직입니다.
 
 - **준비(기기마다 한 번, 사람이):** SSH 켜기(macOS 「원격 로그인」, Linux `sshd`), 이 맥의 공개키를 그 기기 계정의 `~/.ssh/authorized_keys` 에 넣기. 비밀번호 인증은 쓰지 않습니다(`BatchMode=yes`). 전용 계정(예: `autopilot`)을 권합니다.
 - **추가:** 호스트 · 계정(· 포트 · 키 · 라벨)을 넣으면 `ssh-keyscan` 으로 호스트 키를 받아 지문을 보여 줍니다. 이 맥의 `~/.ssh/known_hosts` 에 같은 키가 있으면 「이 맥 known_hosts 와 일치」가 붙습니다. **[이 지문 신뢰]** 를 눌러야 전용 known_hosts(`repos/.state/devices/known_hosts`)에 저장하고 접속합니다. 이후 접속은 `StrictHostKeyChecking=yes` 라 키가 바뀌면 「호스트 키 바뀜」으로 멈춥니다.
@@ -1120,6 +1123,12 @@ claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사�
   - **기기 쪽 실행:** 작업 폴더로 이동해 `/bin/bash -lc '<명령>'` 으로 바꿔 끼우고(PATH 에 `~/.local/bin` · Homebrew · Go 추가), 그 pid 를 `.aw-run.pid` 에 적습니다. 제한 시간을 넘기거나 호출이 끊기거나 [중지]를 누르면 그 프로세스 그룹을 멈춥니다. 종료 코드: 동기화 실패 98, 작업 폴더 이동 실패 97, 시간 초과 124, 중지 130.
   - **제약:** `src` 는 이 맥 `repos/` 아래 폴더만, 카드 키는 `ABC-123` 형식만 받습니다. 기기마다 동시 실행은 `maxJobs`(기본 1), 같은 카드는 한 번에 하나.
   - **기록:** `repos/.state/devices/jobs.json`(최근 200건). 서버가 재시작되면 실행 중이던 기록은 「결과 모름(lost)」으로 바뀝니다.
+- **카드별 기기 배정:** build 계열 실행 직전에 `run-jira-agent.sh` 가 `POST /api/devices/pick` 을 부릅니다.
+  - **조건(합쳐짐):** Jira 라벨 `worker-os:windows|linux|mac` · `worker-arch:x64|arm64` · `worker-gpu` · `worker-tool:<도구>` · `worker:<기기 라벨>`, plan 이 출력한 `REQUIRES: os=windows, gpu`(plan 은 이 맥이 아닌 환경이 꼭 필요할 때만 쓰고, 아니면 `REQUIRES: none`), 프로젝트 설정 「기본 기기 조건」. 카드에 `worker-local` 을 붙이면 그 카드는 이 맥에서만 돕니다.
+  - **정책(프로젝트 설정 「실행 장비 사용」):** 카드 조건이 있을 때만(기본) · 맞는 기기가 있으면 늘 · 쓰지 않음.
+  - **고르는 순서:** 조건을 모두 갖춘 켜진 기기 중 연결됨 · 바쁘지 않음 · 동시 실행 여유가 있는 것 → 조건에 없는 특수 능력(GPU · Windows · 사람이 붙인 라벨)이 적은 일반 기기 → 지금 원격 작업이 적은 기기.
+  - **기기가 정해지면:** 에이전트 환경에 `AW_DEVICE` · `AW_KEY` · `AW_PHASE` 와 `bin/` 이 PATH 로 들어가고, 지시문에 「빌드 · 테스트는 `remote-run -- '<명령>'` 으로 그 기기에서, git · gh · Jira 는 이 맥에서, 기기 연결 실패면 이 맥에서 같은 검증 후 PR 본문에 기재, PR 검증 절에 `실행 장비: <이름>` 과 명령 · 결과」가 붙습니다. 실행 로그에 `>> [KEY] 실행 장비: <이름> — <사유>` 가 남습니다.
+  - **조건은 있는데 맞는 기기가 없으면:** 멈추지 않습니다. 이 맥에서 할 수 있는 검증을 끝까지 하고, 그 환경에서만 확인할 수 있는 항목을 PR 본문에 「실행 환경 미검증(<조건>)」 목록으로 남기게 합니다.
 - **상태:** `host-key-pending`(지문 확인 필요) · `online` · `offline` · `auth-failed`(키 인증 실패) · `host-key-changed`.
 - **기록:** `repos/.state/devices/devices.json`(커밋되지 않음). 비밀번호 · 토큰은 저장하지 않습니다.
 - Windows 기기는 아직 사양 수집을 지원하지 않습니다(다음 단계에서 PowerShell 판 추가).
@@ -1186,6 +1195,8 @@ loop-work/                     # (= 저장소 루트)
    ├─ console.js               # 오토파일럿 콘솔 허브 · 엔진 어댑터 · Claude 로컬 세션 목록 · 연동 규격(manifest)
    ├─ console-routes.js        # 콘솔 HTTP 라우트(/console · /api/console/*)
    ├─ devices.js               # 실행 장비: SSH 기기 등록 · 호스트 키 확인 · 사양 수집 · /api/devices
+   ├─ device-match.js          # 카드 조건(라벨 · REQUIRES: · 프로젝트 기본값) ↔ 기기 능력 맞추기 · /api/devices/pick 판단
+   ├─ device-pick-lines.js     # /api/devices/pick 응답을 run-jira-agent.sh 가 읽는 줄 형식으로
    ├─ device-jobs.js           # 원격 실행: 작업 폴더 동기화(rsync) · SSH 실행 · 작업 기록 · 중지 · /api/devices/:id/run
    ├─ console-guide.md         # 콘솔 엔진에 붙는 시스템 프롬프트(규칙·API 안내)
    ├─ lib-docker.js            # 끝난 카드의 Docker 자원(컨테이너 · 볼륨 · 이미지) 고르기 · 지우기

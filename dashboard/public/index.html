@@ -821,6 +821,21 @@ function ProjectCard({ proj, onDeleted, flash, jumpTo }) {
           info={"테스트 수단이 없을 때 대신 시도할 빌드/컴파일 명령입니다.\n\n비우면 자동 감지(npm run build, tsc, go build, make 등). 빌드 수단도 없으면 이 검증 단계는 건너뜁니다."} />
       </div>
       <p className="text-xs text-slate-500 mt-1">PR 전 검증: 테스트가 있으면 통과까지 수정, 없으면 빌드만 시도. 설정 변경 후 "설정 저장".</p>
+      <div className="grid grid-cols-2 gap-3 mt-3">
+        <label className="block">
+          <span className="text-sm text-slate-400 inline-flex items-center gap-1">실행 장비 사용
+            <InfoTip title="실행 장비 사용" text={"build · 리뷰 반영 · CI 수정 때 빌드 · 테스트를 [실행 장비]의 사내 기기에서 돌릴지 정합니다. claude 와 git · PR 은 늘 이 맥에서 돕니다.\n\n· 카드 조건이 있을 때만(기본): Jira 라벨(worker-os:windows · worker-gpu · worker-tool:docker · worker:<라벨>), plan 의 REQUIRES: 줄, 아래 기본 조건 중 하나라도 있으면 맞는 기기에서.\n· 맞는 기기가 있으면 늘: 조건이 없어도 일반 기기에 넘깁니다.\n· 쓰지 않음: 늘 이 맥에서.\n\n카드에 worker-local 라벨을 붙이면 그 카드만 이 맥에서 돕니다."} />
+          </span>
+          <select value={config.devicePolicy || "required"} onChange={(e) => setConfig({ ...config, devicePolicy: e.target.value })}
+            className="mt-1 w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-400">
+            <option value="required">카드 조건이 있을 때만</option>
+            <option value="prefer">맞는 기기가 있으면 늘</option>
+            <option value="off">쓰지 않음</option>
+          </select>
+        </label>
+        <Field label="기본 기기 조건 (비우면 없음)" value={config.deviceRequires || ""} onChange={(v) => setConfig({ ...config, deviceRequires: v })} placeholder="예: tool:docker, os=linux"
+          info={"이 프로젝트의 모든 카드에 붙는 기기 조건입니다. 쉼표로 구분합니다.\n\n쓸 수 있는 값: os=mac · os=linux · os=windows · arch=arm64 · arch=x64 · gpu · tool:<도구>(예: tool:docker) · 기기에 붙인 라벨."} />
+      </div>
       <CleanupControls />
       <label className="block mt-3">
         <span className="text-sm text-slate-400 inline-flex items-center gap-1">프로젝트 규칙

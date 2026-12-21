@@ -368,7 +368,8 @@ ${REPO_LIST_TEXT}
 - 마지막으로, 이 카드와 위 plan 내용에 맞는 '작업(타겟) 브랜치 이름'을 정하세요. 형식: 'feat/${ISSUE_KEY}-<영문 소문자·하이픈 슬러그>' (예: feat/${ISSUE_KEY}-add-webhook). 그리고:
   (a) Jira 이슈에 '${TARGET_BRANCH_MARK} <브랜치이름>' 형식의 코멘트를 남기세요(build 가 이 브랜치로 작업합니다).
   (b) 이슈에 '${TARGET_BRANCH_LABEL}' 라벨을 추가하세요.
-  (c) 출력의 '맨 마지막 줄'에 정확히 'TARGET_BRANCH: <브랜치이름>' 한 줄을 출력하세요(시스템이 이 이름으로 원격 브랜치를 생성합니다). 코드는 작성하지 마세요."
+  (c) 이 카드를 검증하려면 이 맥(macOS arm64)이 아닌 특정 실행 환경이 '꼭' 필요한지 판단하세요(예: Windows 전용 버그 → os=windows, CUDA · Isaac Sim 실측 → gpu, 도커 스택 → tool:docker). 필요하면 마지막 줄 '바로 앞'에 'REQUIRES: <조건>, <조건>' 한 줄(쓸 수 있는 값: os=windows · os=linux · os=mac · arch=x64 · arch=arm64 · gpu · tool:<도구>), 필요 없으면 'REQUIRES: none' 한 줄을 출력하세요. build 가 이 조건에 맞는 사내 기기에서 빌드 · 테스트를 돌립니다.
+  (d) 출력의 '맨 마지막 줄'에 정확히 'TARGET_BRANCH: <브랜치이름>' 한 줄을 출력하세요(시스템이 이 이름으로 원격 브랜치를 생성합니다). 코드는 작성하지 마세요."
 elif [[ -n "${REWORK:-}" ]]; then
   echo ">> [${ISSUE_KEY}] [REWORK] 기존 PR 리뷰 반영 (대상 repo ${#R_URL[@]}개)${REWORK_ONLY_OWNER:+ · 대상 PR ${REWORK_ONLY_OWNER}#${REWORK_ONLY_NUM:-}}"
   REWORK_FOCUS=""
@@ -548,8 +549,40 @@ ${REQUEST_INSTR}
 완료 후 결과(repo별 테스트/빌드 결과 · 브랜치 · PR URL) 요약을 출력하세요."
 fi
 
+# ===== 실행 장비 — build 계열(build · 리뷰 반영 · CI 수정 · 충돌 해소)의 빌드 · 테스트를 돌릴 사내 기기 =====
+# 대시보드가 카드 라벨(worker-*) · plan 의 REQUIRES: · 프로젝트 기본값과 기기 사양을 맞춰 고른다. claude · git · PR 은 이 맥에서.
+DEVICE_INSTR=""
+if [[ "${PHASE}" != "plan" && -n "${DASHBOARD_URL:-}" ]] && command -v curl >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then
+  if [[ -n "${CI_FIX:-}" ]]; then AW_PHASE=ci; elif [[ -n "${RESOLVE_CONFLICT:-}" ]]; then AW_PHASE=conflict; elif [[ -n "${REWORK:-}" ]]; then AW_PHASE=rework; else AW_PHASE=build; fi
+  _pick="$(curl -s -m 20 -X POST -H 'Content-Type: application/json' \
+    -d "{\"project\":\"${PROJECT_ID:-}\",\"key\":\"${ISSUE_KEY}\"}" "${DASHBOARD_URL}/api/devices/pick" 2>/dev/null || true)"
+  _pick_lines="$(printf '%s' "${_pick}" | node "${SELF_DIR}/dashboard/device-pick-lines.js" 2>/dev/null || true)"
+  { IFS= read -r _dev_id; IFS= read -r _dev_name; IFS= read -r _dev_os; IFS= read -r _dev_caps; IFS= read -r _dev_unmet; IFS= read -r _dev_req; IFS= read -r _dev_reason; } <<< "${_pick_lines}"
+  if [[ -n "${_dev_id:-}" ]]; then
+    export AW_DEVICE="${_dev_id}" AW_KEY="${ISSUE_KEY}" AW_PHASE AW_DASHBOARD_URL="${DASHBOARD_URL}"
+    export PATH="${SELF_DIR}/bin:${PATH}"
+    echo ">> [${ISSUE_KEY}] 실행 장비: ${_dev_name} (${_dev_os}) — ${_dev_reason}"
+    DEVICE_INSTR="
+
+[실행 장비 — 빌드 · 테스트는 '${_dev_name}' 에서] 이 카드의 빌드 · 테스트 · 실행 검증은 사내 기기 '${_dev_name}'(${_dev_os} · ${_dev_caps})에서 돌립니다(${_dev_reason}).
+  - 각 repo 폴더에서 remote-run -- '<명령>' 형태로 실행하세요. remote-run 은 그 폴더를 기기 ~/autopilot-worker/<repo>/${ISSUE_KEY}/ 로 동기화(.git · node_modules · 빌드 결과 제외)한 뒤 기기에서 명령을 돌리고, 출력과 기기 쪽 종료 코드를 그대로 돌려줍니다. 기기 · 카드 키는 이미 환경 변수로 지정되어 있습니다.
+  - 의존성 설치도 같은 명령 안에서 기기에서 하세요(예: remote-run -- 'npm ci && npm test', remote-run -- 'go test ./...'). 코드를 고친 뒤 다시 검증할 때도 remote-run 을 다시 부르면 바뀐 파일만 동기화됩니다.
+  - remote-run 도 포그라운드로, Bash timeout 을 넉넉히(최대 600000ms) 주고 끝날 때까지 기다리세요. 기기 쪽 제한 시간은 기본 30분(--timeout <초> 로 조정)입니다.
+  - 기기에 연결할 수 없거나 동기화가 실패하면(종료 코드 2 · 98) 이 맥에서 같은 검증을 돌리고, 그 사실을 PR 본문 검증 절에 적으세요.
+  - git(커밋 · push · rebase) · gh · Jira 작업은 이 맥(로컬)에서 합니다. 기기에서 git 명령을 돌리지 마세요.
+  - PR 본문 검증 절에 '실행 장비: ${_dev_name} (${_dev_os})' 와 돌린 명령 · 결과를 남기세요."
+  elif [[ -n "${_dev_unmet:-}" ]]; then
+    echo ">> [${ISSUE_KEY}] 실행 장비: 없음 — ${_dev_reason}"
+    DEVICE_INSTR="
+
+[실행 장비 없음 — 조건 ${_dev_req}] 이 카드는 ${_dev_req} 환경에서의 검증이 필요하지만 지금 맞는 사내 기기가 없습니다(${_dev_reason}). 멈추지 말고 이 맥에서 할 수 있는 검증(빌드 · 단위 테스트 · 정적 검사)을 끝까지 하고, 그 환경에서만 확인할 수 있는 항목은 PR 본문 검증 절에 '실행 환경 미검증(${_dev_req}): <항목>' 으로 목록을 남기세요."
+  elif [[ -n "${_dev_reason:-}" ]]; then
+    echo ">> [${ISSUE_KEY}] 실행 장비: 이 맥 — ${_dev_reason}"
+  fi
+fi
+
 # 첨부(이미지·문서) 인식 지시와 프로젝트 규칙(설정 agentRules)을 모든 단계(plan/build/rework/ci/conflict) 프롬프트에 공통 추가
-PROMPT="${PROMPT}${IMAGE_INSTR}${DOC_INSTR}${EPIC_CTX}${SENTRY_INSTR:-}${JIRA_CTX}${CONTEXT_INSTR}${PROJECT_RULES_INSTR:-}"
+PROMPT="${PROMPT}${DEVICE_INSTR}${IMAGE_INSTR}${DOC_INSTR}${EPIC_CTX}${SENTRY_INSTR:-}${JIRA_CTX}${CONTEXT_INSTR}${PROJECT_RULES_INSTR:-}"
 
 # ===== 실행 + 실패 재시도/백오프 처리 =====
 # claude 가 0이 아닌 코드로 종료하면 실패로 보고 카드별 실패 카운터를 증가시킨다.

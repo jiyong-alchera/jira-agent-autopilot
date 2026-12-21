@@ -57,6 +57,8 @@ const DEFAULT_CONFIG = {
   skipLabel: "claude-skip",
   agentRules: "",                // 프로젝트 공통 작업 규칙(줄마다 하나) — plan/build/리뷰 반영/CI 수정/리뷰 프롬프트에 붙는다      // 작업 제외 표시(기록용 카드 등) — 탐지·에픽 연속 개발 모두 건너뜀
   prOpenLabel: "claude-pr",
+  devicePolicy: "required",      // 실행 장비 사용: off · required(카드 조건이 있을 때만) · prefer(맞는 기기가 있으면 늘)
+  deviceRequires: "",            // 이 프로젝트 카드의 기본 기기 조건(예: "tool:docker") — 쉼표 구분
   maxRetries: 3,
   maxParallel: 5,
   testCmd: "",
@@ -2523,9 +2525,25 @@ consoleRoutes.mountConsole(app, { hub: consoleApp.hub, publicDir: path.join(ROOT
 const devicesMod = require("./devices");
 const devices = devicesMod.createDevices({ stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices") });
 const deviceJobsMod = require("./device-jobs");
+const deviceMatch = require("./device-match");
 const deviceJobs = deviceJobsMod.createDeviceJobs({ devices, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), srcRoot: path.join(SCRIPTS_DIR, "repos") });
 devices.setJobInfo((id) => deviceJobs.find(id));
 deviceJobsMod.mountDeviceJobs(app, { jobs: deviceJobs });
+// build 계열 실행 직전에 run-jira-agent.sh 가 부른다 — 카드 라벨 · plan 의 REQUIRES: · 프로젝트 기본값으로 기기를 고른다.
+app.post("/api/devices/pick", async (req, res) => {
+  const key = String((req.body || {}).key || "");
+  if (!/^[A-Z][A-Z0-9]+-[0-9]+$/.test(key)) return res.status(400).json({ ok: false, message: "이슈 키 형식 오류" });
+  try {
+    const { cfg, cred } = resolveProject(req);
+    let labels = [];
+    try { labels = ((await jiraReq("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=labels`, null, cfg, cred)).fields || {}).labels || []; } catch {}
+    let planText = "";
+    try { planText = fs.readFileSync(path.join(stateDirOf(cfg), `${key}.plan.out`), "utf8"); } catch {}
+    const need = deviceMatch.cardRequires({ labels, planText, projectRequires: cfg.deviceRequires });
+    const pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, local: need.local, policy: cfg.devicePolicy || "required", active: (id) => deviceJobs.active(id).length });
+    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...need, ...pick });
+  } catch (e) { fail(res, e); }
+});
 devicesMod.mountDevices(app, { devices, publicDir: path.join(ROOT, "public") });
 setInterval(() => { devices.probeAll().catch((e) => console.warn("[devices] 사양 수집 실패:", e.message)); }, devicesMod.PROBE_INTERVAL_MS).unref?.();
 // 실시간 지표(CPU · 메모리 · 디스크 · GPU · 프로세스)는 1분(작업 중이면 15초)마다, 최근 24시간 보관
