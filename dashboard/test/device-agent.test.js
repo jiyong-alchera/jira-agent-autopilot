@@ -31,3 +31,13 @@ test("배정 줄 변환: 8번째 줄이 에이전트 실행 여부", () => {
   const out = execFileSync("node", [path.join(__dirname, "..", "device-pick-lines.js")], { input: JSON.stringify({ device: { id: "d", name: "n", os: "mac", capabilities: [] }, reason: "r", agent: true }) }).toString();
   assert.deepStrictEqual(out.split("\n").slice(0, 8), ["d", "n", "mac", "", "", "", "r", "1"]);
 });
+
+test("run-jira-agent: 배정 줄을 읽을 때 마지막 칸이 비어도 set -e 로 끝나지 않는다", () => {
+  const src = fs.readFileSync(path.join(__dirname, "..", "..", "run-jira-agent.sh"), "utf8");
+  const line = src.split("\n").find((l) => l.includes("IFS= read -r _dev_agent;"));
+  assert.ok(line, "배정 줄 읽기를 찾지 못했습니다");
+  assert.match(line, /\} <<< "\$\{_pick_lines\}" \|\| true$/, "here-string 은 묶음 바로 뒤, || true 는 그 뒤에");
+  const lines = execFileSync("node", [path.join(__dirname, "..", "device-pick-lines.js")], { input: JSON.stringify({ device: null, reason: "메인" }) }).toString();
+  const out = execFileSync("bash", ["-c", `set -euo pipefail; _pick_lines="$(cat)"\n${line.trim()}\necho "ok:\${_dev_reason}:\${_dev_agent}"`], { input: lines, timeout: 5000 }).toString();
+  assert.strictEqual(out.trim(), "ok:메인:");
+});

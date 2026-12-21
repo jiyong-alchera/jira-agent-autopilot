@@ -563,7 +563,8 @@ if [[ "${PHASE}" != "plan" && -n "${DASHBOARD_URL:-}" ]] && command -v curl >/de
   _pick="$(curl -s -m 20 -X POST -H 'Content-Type: application/json' \
     -d "{\"project\":\"${PROJECT_ID:-}\",\"key\":\"${ISSUE_KEY}\"}" "${DASHBOARD_URL}/api/devices/pick" 2>/dev/null || true)"
   _pick_lines="$(printf '%s' "${_pick}" | node "${SELF_DIR}/dashboard/device-pick-lines.js" 2>/dev/null || true)"
-  { IFS= read -r _dev_id; IFS= read -r _dev_name; IFS= read -r _dev_os; IFS= read -r _dev_caps; IFS= read -r _dev_unmet; IFS= read -r _dev_req; IFS= read -r _dev_reason; IFS= read -r _dev_agent; } <<< "${_pick_lines}"
+  # $(...) 가 끝의 빈 줄을 지우므로 마지막 칸이 비면 read 가 EOF 로 실패한다 — set -e 에 걸리지 않게.
+  { IFS= read -r _dev_id; IFS= read -r _dev_name; IFS= read -r _dev_os; IFS= read -r _dev_caps; IFS= read -r _dev_unmet; IFS= read -r _dev_req; IFS= read -r _dev_reason; IFS= read -r _dev_agent; } <<< "${_pick_lines}" || true
   if [[ -n "${_dev_id:-}" ]]; then
     export AW_DEVICE="${_dev_id}" AW_KEY="${ISSUE_KEY}" AW_PHASE AW_DASHBOARD_URL="${DASHBOARD_URL}" AW_PROJECT_ID="${PROJECT_ID:-}"
     export PATH="${SELF_DIR}/bin:${PATH}"
