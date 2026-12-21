@@ -5,22 +5,31 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>오토파일럿 콘솔</title>
 <style>
-  :root { --bg:#f7f7f8; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#dcdce0; --accent:#2f5bd3; --ok:#1d7a3a; --bad:#b3261e; --warn:#8a5a00; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#17181a; --card:#212226; --ink:#ececef; --muted:#a2a2a8; --line:#3a3b40; --accent:#7ea2ff; --ok:#6fd08c; --bad:#ff8a80; --warn:#f0c060; } }
+  /* 자동화 대시보드(Tailwind slate · indigo 다크 테마)와 같은 색 · 간격 */
+  :root { --bg:#0b1020; --card:rgba(15,23,42,.7); --card2:#1e293b; --ink:#f1f5f9; --muted:#94a3b8; --line:#334155; --line2:#475569;
+    --accent:#4f46e5; --accent2:#6366f1; --ok:#34d399; --bad:#fb7185; --warn:#fcd34d; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
-  main { max-width: 980px; margin: 0 auto; padding: 16px; display:flex; flex-direction:column; gap:12px; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.55 ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  main { max-width:1280px; margin:0 auto; padding:32px 24px 60px; display:flex; flex-direction:column; gap:14px; }
   header { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
-  h1 { font-size:18px; margin:0 12px 0 0; }
-  a { color:var(--accent); }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
-  label { font-weight:600; }
-  select, textarea, button { font:inherit; color:inherit; }
-  select { padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--card); max-width: 100%; }
-  textarea { width:100%; min-height:96px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--card); resize:vertical; }
-  button { padding:8px 16px; border-radius:8px; border:1px solid var(--line); background:var(--card); cursor:pointer; font-weight:600; }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
-  button:disabled { opacity:.45; cursor:not-allowed; }
+  h1 { font-size:24px; font-weight:700; margin:0; }
+  a { color:#a5b4fc; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 20px; }
+  label { font-weight:500; font-size:13px; color:#cbd5e1; }
+  select, textarea, button { font:inherit; color:var(--ink); }
+  select { padding:7px 10px; border:1px solid var(--line2); border-radius:8px; background:var(--card2); max-width:100%; font-size:14px; }
+  textarea { width:100%; min-height:96px; padding:10px; border:1px solid var(--line2); border-radius:8px; background:var(--card2); resize:vertical; }
+  select:focus, textarea:focus { outline:none; border-color:#818cf8; }
+  textarea::placeholder { color:#64748b; }
+  button { padding:7px 14px; border-radius:8px; border:0; background:#334155; color:#fff; cursor:pointer; font-weight:500; font-size:13px; transition:background .15s; }
+  button:hover:not(:disabled) { background:#475569; }
+  button.primary { background:var(--accent); } button.primary:hover:not(:disabled) { background:var(--accent2); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  .topnav { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .topnav a { font-size:13px; font-weight:600; padding:4px 12px; border-radius:8px; background:#1e293b; color:#cbd5e1; border:1px solid #334155; text-decoration:none; }
+  .topnav a:hover { background:#334155; }
+  .topnav a.on { background:#4f46e5; border-color:#4f46e5; color:#fff; }
+  .topnav .sep { width:1px; height:20px; background:#334155; margin:0 4px; }
   .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   .grow { flex:1; }
   .hint { color:var(--muted); font-size:13px; }
@@ -43,18 +52,20 @@
   .hist-item { border-top:1px solid var(--line); padding:8px 0; }
   .hist-item:first-child { border-top:0; }
   [hidden] { display:none !important; }
+  /* 드롭다운 화살표를 테두리 안쪽 10px · 세로 가운데로 */
+  select { -webkit-appearance:none; appearance:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 10px center; background-size:12px; padding:7px 32px 7px 10px; line-height:1.4; }
 </style>
 </head>
 <body>
 <main>
+  <h1>오토파일럿 콘솔</h1>
+  <nav class="topnav"><a href="/">홈</a><a href="/#loops">루프 제어</a><a href="/#sentry">Sentry 자동 처리</a><a href="/#projects">프로젝트</a><a href="/#active">활성화된 작업</a><a href="/#history">처리 이력</a><a href="/#logs">실시간 로그</a><span class="sep"></span><a class="on" href="/console">콘솔</a><a href="/devices">실행 장비</a></nav>
   <header>
-    <h1>오토파일럿 콘솔</h1>
     <label for="console-session">세션</label>
     <select id="console-session" class="grow" aria-label="세션 선택"></select>
     <label for="console-backend">엔진</label>
     <select id="console-backend" aria-label="엔진 선택"></select>
     <button id="console-new" type="button">새 대화</button>
-    <a href="/" class="hint">대시보드로</a>
   </header>
 
   <div class="hint">지금 대화: <strong id="console-current">불러오는 중…</strong></div>
