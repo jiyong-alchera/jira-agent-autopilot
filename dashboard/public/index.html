@@ -72,7 +72,7 @@ function DeviceProjects({ id, flash }) {
   const load = async () => { try { const r = await api.get(`/api/devices/${id}/setup`); if (r.ok) setPs(r.projects); } catch {} };
   useEffect(() => { setPs(null); load(); const t = setInterval(load, 10000); return () => clearInterval(t); }, [id]);
   if (!ps) return null;
-  const run = (p) => p.status === "running" || p.status === "queued";
+  const run = (p) => p.status === "running" || p.status === "queued" || p.status === "rebooting";
   const install = async (p) => { const r = await api.post(`/api/devices/${id}/setup`, { project: p.project }); flash && flash(r.ok ? `${p.name} 설치를 시작했습니다` : (r.message || "설치 시작 실패")); load(); };
   const ready = ps.filter((p) => p.ready), need = ps.filter((p) => !p.ready);
   return (

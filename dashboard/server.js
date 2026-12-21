@@ -2578,7 +2578,7 @@ function deviceSetupAgent({ deviceId, prompt, logFile, timeoutMs }) {
   });
 }
 const deviceSetup = deviceSetupMod.createDeviceSetup({ devices, toolchains: projectToolchains, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), log: (m) => console.log(m),
-  agent: process.env.DEVICE_SETUP_LLM === "0" ? null : deviceSetupAgent });
+  agent: process.env.DEVICE_SETUP_LLM === "0" ? null : deviceSetupAgent, isIdle: (id) => deviceJobs.active(id).length === 0 });
 devices.setAfterTrust((id) => deviceSetup.startAll(id));
 deviceSetupMod.mountDeviceSetup(app, { setup: deviceSetup });
 const deviceJobs = deviceJobsMod.createDeviceJobs({ devices, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), srcRoot: path.join(SCRIPTS_DIR, "repos") });

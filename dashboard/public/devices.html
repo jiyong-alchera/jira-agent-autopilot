@@ -165,13 +165,13 @@
       </tbody></table></details>`;
   }
 
-  const SST = { none: "설치 안 함", queued: "대기", running: "설치 중", done: "완료", partial: "일부 실패", failed: "실패", lost: "결과 모름" };
+  const SST = { none: "설치 안 함", queued: "대기", running: "설치 중", rebooting: "재부팅 중", done: "완료", partial: "일부 실패", failed: "실패", lost: "결과 모름" };
   function setupRows(d) {
     const ps = setupBy[d.id];
     if (!d.hostKeys || !ps) return "";
     if (!ps.length) return `<p class="hint">프로젝트 설치: 활성 프로젝트가 없습니다.</p>`;
-    const busy = ps.some((p) => p.status === "running" || p.status === "queued");
-    const runOf = (p) => p.status === "running" || p.status === "queued";
+    const busy = ps.some((p) => p.status === "running" || p.status === "queued" || p.status === "rebooting");
+    const runOf = (p) => p.status === "running" || p.status === "queued" || p.status === "rebooting";
     const ready = ps.filter((p) => p.ready), need = ps.filter((p) => !p.ready);
     const summary = `<div class="projsum">
       <div><b>운용 가능</b> ${ready.map((p) => `<span class="tag ok">✓ ${esc(p.name)}</span>`).join("") || `<span class="hint">없음</span>`}</div>
@@ -179,7 +179,7 @@
         <button data-act="setup" data-project="${esc(p.project)}" ${runOf(p) || !p.analyzed ? "disabled" : ""}>${runOf(p) ? (p.status === "running" ? "설치 중" : "대기") : "설치"}</button></span>`).join("") || `<span class="hint">없음</span>`}</div></div>`;
     return `${summary}<details class="jobs" ${busy ? "open" : ""}><summary>프로젝트 설치 ${ps.filter((p) => p.status === "done").length}/${ps.length}</summary>
       <table><thead><tr><th>프로젝트</th><th>도구(레포 분석)</th><th>상태</th><th>결과</th><th></th></tr></thead><tbody>
-      ${ps.map((p) => { const run = p.status === "running" || p.status === "queued";
+      ${ps.map((p) => { const run = p.status === "running" || p.status === "queued" || p.status === "rebooting";
         const steps = (p.steps || []).map((x) => `<span class="tag" title="${esc(x.msg)}">${x.state === "ok" ? "✓" : x.state === "fail" ? "✗" : x.state === "skip" ? "–" : "…"} ${esc(x.tool)}</span>`).join("");
         return `<tr><td>${esc(p.name)}</td><td>${(p.tools || []).map((t) => `<span class="tag">${esc(t)}</span>`).join("") || `<span class="hint">분석 결과 없음</span>`}</td>
           <td><span class="st ${p.status === "done" ? "online" : run ? "online" : p.status === "none" ? "" : "offline"}">${esc(SST[p.status] || p.status)}</span>${p.endedAt ? `<div class="hint">${esc(fmtT(p.endedAt))}</div>` : ""}</td>
@@ -269,7 +269,7 @@
 
   load();
   setInterval(load, 30000);
-  setInterval(() => { if (Object.values(setupBy).some((ps) => (ps || []).some((p) => p.status === "running" || p.status === "queued"))) load(); }, 10000);
+  setInterval(() => { if (Object.values(setupBy).some((ps) => (ps || []).some((p) => p.status === "running" || p.status === "queued" || p.status === "rebooting"))) load(); }, 10000);
 }
 </script>
 </body>

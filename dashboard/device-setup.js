@@ -35,19 +35,19 @@ ${repoNotes || "(없음)"}
 ${have}
 
 [규칙]
-1. 비밀번호 입력 · 관리자 승인(UAC) · sudo 비밀번호가 필요한 설치는 하지 않는다. Linux 는 \`sudo -n true\` 가 성공할 때만 sudo 를 쓴다. 막히면 manual 에 사람이 할 일로 적고 다음 도구로 넘어간다.
-2. 사용자 범위 설치를 우선한다. Windows: scoop(없으면 관리자 아닌 PowerShell 로 설치), 필요하면 winget --scope user. macOS: Homebrew(없으면 manual). Linux: sudo -n 이 되면 apt/dnf, 아니면 ~/.local 아래(fnm/nvm, uv, go tarball, Temurin tarball 등).
+1. 관리자 권한이 필요한 설치도 직접 한다. 먼저 이 세션의 권한을 확인한다 — Windows: ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) 가 True 면 이미 상승된 세션이라 UAC 창 없이 시스템 범위 설치(winget --scope machine · msi · Enable-WindowsOptionalFeature · wsl --install)를 할 수 있다. macOS · Linux: \`sudo -n true\` 가 성공하면 sudo 로 설치한다. 비밀번호는 어디에도 입력하지 않는다(그런 프롬프트를 띄우는 명령도 쓰지 않는다). 권한이 정말 없을 때만 manual 에 적는다.
+2. 사용자 범위로 충분하면 사용자 범위를 쓰고, 관리자 권한이 필요한 것은 1 에 따라 시스템 범위로 설치한다. Windows: scoop · winget(필요하면 --scope machine). macOS: Homebrew. Linux: sudo 가 되면 apt/dnf, 아니면 ~/.local 아래(fnm/nvm, uv, go tarball, Temurin tarball 등). winget 은 --accept-package-agreements --accept-source-agreements --silent 로 무인 설치한다.
 3. 이미 요구 버전이 있으면 건드리지 않는다. 다른 버전을 지우거나 바꾸지 않는다(여러 버전 공존). 버전이 여러 개면 모두 설치하고, 첫 번째를 기본으로 한다.
 4. 새로 깐 실행 파일은 ~/autopilot-worker/tools/bin 에 링크(Windows 는 PATH 추가로 대신)하고, JAVA_HOME · ANDROID_HOME 같은 환경 변수와 PATH 추가는 ~/autopilot-worker/tools/env.${plat === "windows" ? "ps1($env:X='…' 형식)" : "sh(export X=… 형식)"} 에 중복 없이 적는다.
-5. 기기의 다른 사용자 데이터 · 설정 · 서비스를 건드리지 않는다. 재부팅 · 로그아웃 금지. 사용자 셸 프로필(.zshrc, $PROFILE)도 고치지 않는다.
+5. 기기의 다른 사용자 데이터를 건드리지 않는다. 사용자 셸 프로필(.zshrc, $PROFILE)도 고치지 않는다. 설치에 필요한 Windows 기능(WSL2 · VirtualMachinePlatform) 켜기 · 서비스 등록은 해도 된다. 재부팅이 필요하면 직접 재부팅하지 말고 그때까지 끝낸 것을 정리한 뒤 결과에 "reboot":true 를 넣는다(대시보드가 기기에 도는 작업이 없을 때 재부팅하고 다시 셋업한다).
 6. Playwright 브라우저 · npm/pnpm/maven/go 의존성은 설치하지 않는다(레포 실행 때 받는다). gradle 은 레포의 gradlew 를 쓰므로 설치하지 않는다. pnpm · yarn 은 corepack 으로 켠다.
-7. docker: macOS 는 colima + docker CLI + compose, Linux 는 docker 엔진(sudo -n 필요, 안 되면 manual), Windows 는 Docker Desktop 이 있으면 확인만 하고 없으면 manual(관리자 필요).
+7. docker: macOS 는 colima + docker CLI + compose, Linux 는 docker 엔진(sudo 로 설치 · 사용자를 docker 그룹에), Windows 는 WSL2(wsl --install --no-distribution) → Docker Desktop(winget install Docker.DockerDesktop, 설치 인자 --accept-license) 를 관리자 세션으로 설치하고, 로그인 없이도 엔진이 뜨도록 설정한 뒤 docker info · docker compose version 으로 검증한다.
 8. 각 도구를 설치한 뒤 버전 확인 명령으로 검증한다. 검증이 안 되면 fail 로 적는다.
 9. 사람에게 묻지 않는다. 판단이 필요하면 안전한 쪽으로 정하고 notes 에 남긴다.
 
 [마지막 출력 — 반드시]
 맨 마지막 줄에 정확히 다음 형식 한 줄만 쓴다(앞뒤 코드펜스 금지):
-@@result {"tools":[{"tool":"<도구>","state":"ok|fail|skip","msg":"<버전 또는 이유>"}],"manual":["<사람이 할 일>"],"notes":"<한두 문장>"}`;
+@@result {"tools":[{"tool":"<도구>","state":"ok|fail|skip","msg":"<버전 또는 이유>"}],"manual":["<사람이 할 일>"],"reboot":false,"notes":"<한두 문장>"}`;
 }
 
 function parseResult(text) {
@@ -60,7 +60,7 @@ function parseResult(text) {
     const o = JSON.parse(l.slice(i, j + 1));
     const steps = (Array.isArray(o.tools) ? o.tools : []).filter((x) => x && x.tool).slice(0, 40)
       .map((x) => ({ tool: String(x.tool).slice(0, 40), state: ["ok", "fail", "skip"].includes(x.state) ? x.state : "fail", msg: String(x.msg || "").slice(0, 200) }));
-    return { steps, manual: (Array.isArray(o.manual) ? o.manual : []).map((x) => String(x).slice(0, 300)).slice(0, 12), notes: String(o.notes || "").slice(0, 600) };
+    return { steps, manual: (Array.isArray(o.manual) ? o.manual : []).map((x) => String(x).slice(0, 300)).slice(0, 12), notes: String(o.notes || "").slice(0, 600), reboot: o.reboot === true };
   } catch { return null; }
 }
 
@@ -84,13 +84,18 @@ function parseSteps(text) {
 }
 
 // agent({deviceId, prompt, logFile, timeoutMs}) → {code, text}: LLM 셋업 실행기(server.js 가 claude 로 만든다). 없으면 brew 레시피만.
-function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, now = () => Date.now(), log = () => {}, agent = null }) {
+const MAX_REBOOTS = 2;
+const REBOOT_CMD = { windows: 'shutdown /r /t 10 /c "autopilot setup"', posix: "(sudo -n shutdown -r now || sudo -n reboot) >/dev/null 2>&1 &" };
+
+// isIdle(id): 그 기기에서 도는 원격 작업이 없는지 — 재부팅 전에 기다린다.
+function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, now = () => Date.now(), log = () => {}, agent = null,
+  isIdle = () => true, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), rebootWait = { idleMs: 60 * 60 * 1000, downMs: 60 * 1000, upMs: 20 * 60 * 1000, pollMs: 30 * 1000 } }) {
   const dir = path.join(stateDir, "setup");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "setup.json");
   let rec = {};
   try { rec = JSON.parse(fs.readFileSync(file, "utf8")); } catch { rec = {}; }
-  for (const d of Object.values(rec)) for (const r of Object.values(d)) if (r.status === "running" || r.status === "queued") { r.status = "lost"; r.endedAt = r.endedAt || now(); }
+  for (const d of Object.values(rec)) for (const r of Object.values(d)) if (r.status === "running" || r.status === "queued" || r.status === "rebooting") { r.status = "lost"; r.endedAt = r.endedAt || now(); }
   const save = () => { const tmp = file + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(rec, null, 1)); fs.renameSync(tmp, file); };
   const logFile = (deviceId, projectId) => path.join(dir, `${deviceId}--${projectId}.log`);
   const err = (code, message) => Object.assign(new Error(message), { code });
@@ -117,6 +122,13 @@ function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, n
       let out = { code: 1, text: "" };
       try { out = await agent({ deviceId, prompt, logFile: lf, timeoutMs: SETUP_TIMEOUT_MS }); } catch (e) { out = { code: 1, text: "", error: e.message }; }
       const res = parseResult(out.text);
+      if (res && res.reboot && (get(deviceId, projectId).reboots || 0) < MAX_REBOOTS) {
+        put(deviceId, projectId, { ...get(deviceId, projectId), status: "rebooting", method: "llm", steps: res.steps, manual: res.manual, notes: res.notes, reboots: (get(deviceId, projectId).reboots || 0) + 1 });
+        fs.appendFileSync(lf, "\n# 재부팅이 필요합니다 — 기기에 도는 작업이 없을 때 재부팅하고 이 프로젝트 셋업을 다시 돌립니다\n");
+        const ok = await rebootAndWait(deviceId, lf);
+        if (!ok) { put(deviceId, projectId, { ...get(deviceId, projectId), status: "failed", endedAt: now(), error: "재부팅 뒤 기기가 다시 연결되지 않았습니다" }); return; }
+        return runOne(deviceId, projectId);
+      }
       if (res) {
         const failed = res.steps.filter((x) => x.state === "fail");
         put(deviceId, projectId, { ...get(deviceId, projectId), status: failed.length ? "partial" : "done", endedAt: now(), exitCode: out.code, method: "llm", steps: res.steps, manual: res.manual, notes: res.notes,
@@ -163,6 +175,23 @@ function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, n
     try { await devices.probe(deviceId); } catch {}
   }
 
+  async function rebootAndWait(deviceId, lf) {
+    const note = (m) => { try { fs.appendFileSync(lf, `# ${m}\n`); } catch {} log(`[setup] ${deviceId} ${m}`); };
+    for (let t = 0; !isIdle(deviceId); t += rebootWait.pollMs) {
+      if (t >= rebootWait.idleMs) { note("원격 작업이 끝나지 않아 재부팅하지 못했습니다"); return false; }
+      await sleep(rebootWait.pollMs);
+    }
+    const d = devices.raw(deviceId);
+    note("재부팅합니다");
+    await exec(deviceId, { cmd: RS.isWindows(d) ? REBOOT_CMD.windows : REBOOT_CMD.posix, timeoutSec: 30 }, { write: (x) => { try { fs.appendFileSync(lf, x); } catch {} } }).catch(() => {});
+    await sleep(rebootWait.downMs);
+    for (let t = 0; t < rebootWait.upMs; t += rebootWait.pollMs) {
+      try { const r = await devices.probe(deviceId); if ((r && r.status) === "online" || (devices.raw(deviceId) || {}).status === "online") { note("재부팅 뒤 다시 연결됨"); return true; } } catch {}
+      await sleep(rebootWait.pollMs);
+    }
+    return false;
+  }
+
   // 같은 기기는 줄을 세워 하나씩. 바로 돌려주고 뒤에서 진행한다.
   function start(deviceId, projectId) {
     const d = devices.raw(deviceId);
@@ -170,8 +199,8 @@ function createDeviceSetup({ devices, toolchains, stateDir, spawn = nodeSpawn, n
     if (!toolchains.projects().some((p) => p.id === projectId)) throw err(404, "활성 프로젝트가 아닙니다");
     if (!agent && !isMac(d)) throw err(409, "LLM 셋업을 쓸 수 없어 macOS 기기만 설치할 수 있습니다");
     const cur = get(deviceId, projectId);
-    if (cur && (cur.status === "running" || cur.status === "queued")) return cur;
-    put(deviceId, projectId, { status: "queued", queuedAt: now(), tools: Object.keys(toolchains.merged(projectId)) });
+    if (cur && (cur.status === "running" || cur.status === "queued" || cur.status === "rebooting")) return cur;
+    put(deviceId, projectId, { status: "queued", queuedAt: now(), tools: Object.keys(toolchains.merged(projectId)), reboots: 0 });
     const prev = chains.get(deviceId) || Promise.resolve();
     const next = prev.then(() => runOne(deviceId, projectId)).catch((e) => put(deviceId, projectId, { ...get(deviceId, projectId), status: "failed", endedAt: now(), error: e.message }));
     chains.set(deviceId, next);
