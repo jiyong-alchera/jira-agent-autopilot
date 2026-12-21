@@ -64,9 +64,9 @@ function cardRequires({ labels, planText, projectRequires }) {
 // needs: 카드 레포가 빌드에 쓰는 도구(tool:go 등) — 기기를 쓰기로 했을 때 갖춰야 하는 것. 기기를 쓸 이유(requires)는 아니다.
 function pickDevice(devices, { requires = [], needs = [], policy = "required", local = false, active = () => 0 } = {}) {
   const pol = POLICIES.includes(policy) ? policy : "required";
-  if (local) return { device: null, reason: "worker-local 라벨 — 이 맥에서만 실행" };
+  if (local) return { device: null, reason: "worker-local 라벨 — 메인 디바이스에서만 실행" };
   if (pol === "off") return { device: null, reason: "프로젝트 정책 off — 실행 장비를 쓰지 않음" };
-  if (!requires.length && pol === "required") return { device: null, reason: "카드 조건 없음 — 이 맥에서 실행" };
+  if (!requires.length && pol === "required") return { device: null, reason: "카드 조건 없음 — 메인 디바이스에서 실행" };
   const must = [...new Set([...requires, ...needs])];
   const capable = (devices || []).filter((d) => d.enabled && d.hostKeys && must.every((r) => (d.capabilities || []).includes(r)));
   const why = [];

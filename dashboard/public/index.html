@@ -896,7 +896,7 @@ function ProjectCard({ proj, onDeleted, flash, jumpTo }) {
       <div className="grid grid-cols-2 gap-3 mt-3">
         <label className="block">
           <span className="text-sm text-slate-400 inline-flex items-center gap-1">실행 장비 사용
-            <InfoTip title="실행 장비 사용" text={"build · 리뷰 반영 · CI 수정 때 빌드 · 테스트를 [실행 장비]의 사내 기기에서 돌릴지 정합니다. claude 와 git · PR 은 늘 이 맥에서 돕니다.\n\n· 카드 조건이 있을 때만(기본): Jira 라벨(worker-os:windows · worker-gpu · worker-tool:docker · worker:<라벨>), plan 의 REQUIRES: 줄, 아래 기본 조건 중 하나라도 있으면 맞는 기기에서.\n· 맞는 기기가 있으면 늘: 조건이 없어도 일반 기기에 넘깁니다.\n· 쓰지 않음: 늘 이 맥에서.\n\n카드에 worker-local 라벨을 붙이면 그 카드만 이 맥에서 돕니다."} />
+            <InfoTip title="실행 장비 사용" text={"build · 리뷰 반영 · CI 수정 때 빌드 · 테스트를 [실행 장비]의 사내 기기에서 돌릴지 정합니다. claude 와 git · PR 은 늘 메인 디바이스에서 돕니다.\n\n· 카드 조건이 있을 때만(기본): Jira 라벨(worker-os:windows · worker-gpu · worker-tool:docker · worker:<라벨>), plan 의 REQUIRES: 줄, 아래 기본 조건 중 하나라도 있으면 맞는 기기에서.\n· 맞는 기기가 있으면 늘: 조건이 없어도 일반 기기에 넘깁니다.\n· 쓰지 않음: 늘 메인 디바이스에서.\n\n카드에 worker-local 라벨을 붙이면 그 카드만 메인 디바이스에서 돕니다."} />
           </span>
           <select value={config.devicePolicy || "required"} onChange={(e) => setConfig({ ...config, devicePolicy: e.target.value })}
             className="mt-1 w-full bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-400">
@@ -1813,7 +1813,7 @@ function LoadTrend({ history, cores, title = "CPU 사용 30분 추이 (전체 �
 function LoadMonitor({ flash }) {
   const [d, setD] = useState(null);
   const [cleaning, setCleaning] = useState("");
-  // "local" = 이 맥, 그 밖은 실행 장비 id. 같은 패널을 그 기기 데이터로 그린다.
+  // "local" = 메인 디바이스, 그 밖은 실행 장비 id. 같은 패널을 그 기기 데이터로 그린다.
   const [target, setTarget] = useState("local");
   const [devs, setDevs] = useState([]);
   const isLocal = target === "local";
@@ -1857,11 +1857,11 @@ function LoadMonitor({ flash }) {
     </div>
   );
   return (
-    <Section title={`📈 오토파일럿 부하 · ${isLocal ? "이 맥" : (dev ? dev.name : "기기")}${sys ? ` · ${lv.label}` : ""} · 카드 ${nCards}건`} collapsible defaultOpen
+    <Section title={`📈 오토파일럿 부하 · ${isLocal ? "메인 디바이스" : (dev ? dev.name : "기기")}${sys ? ` · ${lv.label}` : ""} · 카드 ${nCards}건`} collapsible defaultOpen
       right={<span className="text-xs text-slate-500">{isLocal ? "5초 갱신 · 서버가 10초마다 수집, 최근 30분 보관" : "15초 갱신 · 기기는 1분(작업 중 15초)마다 SSH 로 수집, 최근 1시간 표시"}</span>}>
       {devs.length > 0 && (
         <div className="flex flex-wrap gap-2 mb-3" role="tablist" aria-label="부하를 볼 기기">
-          {[{ id: "local", name: "이 맥" }, ...devs].map((x) => {
+          {[{ id: "local", name: "메인 디바이스" }, ...devs].map((x) => {
             const l = x.live;
             const on = target === x.id;
             const sub = x.id === "local" ? "" : (l && l.ok ? `CPU ${Math.round(l.cpu ?? 0)}% · 메모리 ${Math.round(l.mem ?? 0)}%` : x.enabled ? "연결 안 됨" : "꺼짐");

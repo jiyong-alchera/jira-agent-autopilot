@@ -54,7 +54,7 @@
 <body>
 <main>
 <h1>실행 장비</h1>
-<p class="hint">오토파일럿이 SSH 키로 접속해 빌드·테스트를 돌릴 사내 기기입니다. 기기에는 로그인·토큰을 두지 않고, 비밀번호 인증은 쓰지 않습니다. 이 맥의 공개키가 기기의 <code>~/.ssh/authorized_keys</code>에 있어야 합니다.</p>
+<p class="hint">오토파일럿이 SSH 키로 접속해 빌드·테스트를 돌릴 사내 기기입니다. 기기에는 로그인·토큰을 두지 않고, 비밀번호 인증은 쓰지 않습니다. 메인 디바이스의 공개키가 기기의 <code>~/.ssh/authorized_keys</code>에 있어야 합니다.</p>
 
 <h2>기기 추가</h2>
 <div class="card">
@@ -187,7 +187,7 @@
         <div class="head"><strong>${esc(d.name)}</strong><span class="st ${esc(d.status)}">${esc(ST[d.status] || d.status)}${d.enabled ? "" : " · 꺼짐"}</span></div>
         <div class="hint"><code>${esc(d.user)}@${esc(d.host)}:${esc(d.port)}</code> · 작업 폴더 <code>~/${esc(d.workDir)}</code> · 마지막 수집 ${esc(when(d.lastProbeAt))}</div>
         ${d.pendingHostKeys ? `<div class="keys"><strong>호스트 키 지문을 확인하세요</strong>${d.pendingHostKeys.map((k) => `
-          <div class="row"><code>${esc(k.type)} ${esc(k.fingerprint)}</code>${k.inUserKnownHosts ? `<span class="tag">이 맥 known_hosts 와 일치</span>` : ""}
+          <div class="row"><code>${esc(k.type)} ${esc(k.fingerprint)}</code>${k.inUserKnownHosts ? `<span class="tag">메인 디바이스 known_hosts 와 일치</span>` : ""}
           <button data-act="trust" data-fp="${esc(k.fingerprint)}">이 지문 신뢰</button></div>`).join("")}</div>` : ""}
         ${d.lastError ? `<p class="err">${esc(d.lastError)}</p>` : ""}
         ${liveRows(d)}

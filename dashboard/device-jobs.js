@@ -245,7 +245,7 @@ function mountDeviceJobs(app, { jobs }) {
   // 출력은 평문 스트림. 마지막 줄 "@@exit <코드>" 로 끝난다(remote-run CLI 가 이 코드로 종료).
   app.post("/api/devices/:id/run", async (req, res) => {
     // 기기에서 아무 명령이나 돌릴 수 있는 API 라 이 맥 안(루프백)에서 온 요청만 받는다. 프록시를 거친 요청도 거절.
-    if (!isLoopback(req.socket.remoteAddress) || req.headers["x-forwarded-for"]) return send(res, Object.assign(new Error("원격 실행은 이 맥에서만 부를 수 있습니다"), { code: 403 }));
+    if (!isLoopback(req.socket.remoteAddress) || req.headers["x-forwarded-for"]) return send(res, Object.assign(new Error("원격 실행은 메인 디바이스에서만 부를 수 있습니다"), { code: 403 }));
     const ac = new AbortController();
     res.on("close", () => { if (!res.writableEnded) ac.abort(); });
     let started = false;
