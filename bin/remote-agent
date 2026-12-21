@@ -84,9 +84,11 @@ async function main() {
   } catch (e) { say(`동기화 실패: ${e.message}`); process.exit(PRE_FAIL); }
   say(`${d.name}(${d.host}) ${rbase} 로 동기화 ${dirs.length}개 폴더 · ${Math.round((Date.now() - t0) / 100) / 10}초 — 기기에서 claude 실행`);
 
+  // 메인이 환경 변수 없이 gh 키체인 로그인만 쓰면 기기에 빈 토큰이 넘어가 push · PR 이 막힌다 — 그때는 gh 의 활성 계정 토큰을 쓴다.
+  const ghToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || ghAuthToken();
   const env = {
     CLAUDE_CODE_OAUTH_TOKEN: token,
-    GH_TOKEN: process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "", GITHUB_TOKEN: process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "",
+    GH_TOKEN: ghToken, GITHUB_TOKEN: ghToken,
     ATLASSIAN_EMAIL: process.env.ATLASSIAN_EMAIL || "", ATLASSIAN_TOKEN: process.env.ATLASSIAN_TOKEN || "",
     JIRA_SITE: process.env.JIRA_SITE || "", JIRA_CLOUD_ID: process.env.JIRA_CLOUD_ID || "",
     CLAUDE_CODE_ARTIFACT: process.env.CLAUDE_CODE_ARTIFACT || "0",
@@ -129,6 +131,11 @@ async function main() {
   } catch (e) { say(`결과 되돌리기 실패: ${e.message}`); }
   say(`기기 실행 종료(코드 ${code}) · ${Math.round((Date.now() - t0) / 1000)}초`);
   process.exit(code);
+}
+
+function ghAuthToken() {
+  const r = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { encoding: "utf8", timeout: 15000 });
+  return r.status === 0 ? (r.stdout || "").trim() : "";
 }
 
 main().catch((e) => { say(e.message); process.exit(PRE_FAIL); });
