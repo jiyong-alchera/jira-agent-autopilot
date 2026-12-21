@@ -13,7 +13,7 @@ const METRICS_INTERVAL_MS = 60 * 1000;
 const METRICS_BUSY_INTERVAL_MS = 15 * 1000;
 const METRICS_KEEP_MS = 24 * 3600 * 1000;
 const DEFAULT_WORKDIR = "autopilot-worker";
-const TOOLS = ["node", "npm", "git", "gh", "go", "java", "python3", "docker", "dotnet", "cargo", "claude"];
+const TOOLS = ["node", "npm", "corepack", "git", "gh", "go", "java", "mvn", "python3", "uv", "docker", "colima", "xcodebuild", "pod", "sdkmanager", "dotnet", "cargo", "claude"];
 
 // 사무실 사내망 주소만 받는다(사설 IPv4 · .local · .lan 이름).
 function isPrivateHost(h) {
@@ -74,6 +74,7 @@ function normalizeInput(body, prev = {}) {
 // 기기에서 sh 로 돌리는 사양 수집 스크립트. KEY=VALUE 줄만 낸다.
 const PROBE_SCRIPT = `
 export PATH="$HOME/.local/bin:$HOME/autopilot-worker/tools/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH"
+[ -f "$HOME/autopilot-worker/tools/env.sh" ] && . "$HOME/autopilot-worker/tools/env.sh"
 k=$(uname -s); echo "os=$k"; echo "arch=$(uname -m)"; echo "hostname=$(hostname)"
 if [ "$k" = Darwin ]; then
   echo "osVersion=$(sw_vers -productVersion)"; echo "cpus=$(sysctl -n hw.ncpu)"; echo "memBytes=$(sysctl -n hw.memsize)"
@@ -86,7 +87,8 @@ fi
 df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print "diskFreeBytes="$4*1024}'
 for t in ${TOOLS.join(" ")}; do
   command -v "$t" >/dev/null 2>&1 || continue
-  case "$t" in go) v=$(go version 2>&1) ;; java) v=$(java -version 2>&1) ;; *) v=$("$t" --version 2>&1) ;; esac || continue
+  case "$t" in go) v=$(go version 2>&1) ;; java) v=$(java -version 2>&1) ;; docker) v=$(docker version --format 'docker {{.Server.Version}}' 2>&1) ;;
+    xcodebuild) v=$(xcodebuild -version 2>&1) ;; colima) v=$(colima version 2>&1) ;; sdkmanager) v=$(sdkmanager --version 2>&1) ;; *) v=$("$t" --version 2>&1) ;; esac || continue
   echo "tool.$t=$(printf '%s' "$v" | head -1)"
 done
 if [ -d "$HOME/isaacsim" ]; then echo "tool.isaac-sim=$HOME/isaacsim"; elif [ -d /isaac-sim ]; then echo "tool.isaac-sim=/isaac-sim"; elif ls -d "$HOME"/.local/share/ov/pkg/isaac* >/dev/null 2>&1; then echo "tool.isaac-sim=ov"; fi
@@ -263,6 +265,7 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
   const live = new Map();
   const loads = new Map();
   let jobInfo = null;
+  let afterTrust = null;
   const mfile = (id) => path.join(metricsDir, `${id}.json`);
   for (const d of list) { try { history.set(d.id, JSON.parse(fs.readFileSync(mfile(d.id), "utf8")).filter((p) => now() - p.at < METRICS_KEEP_MS)); } catch { history.set(d.id, []); } }
   let lastFlush = now();
@@ -308,7 +311,9 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     d.hostKeys = keys.map(({ type, fingerprint: f }) => ({ type, fingerprint: f }));
     delete d.pendingHostKeys;
     d.status = "trusted"; d.trustedAt = now(); save();
-    return probe(id);
+    const out = await probe(id);
+    if (out && out.status === "online" && afterTrust) { try { afterTrust(id); } catch {} }
+    return out;
   }
 
   async function probe(id) {
@@ -415,7 +420,7 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     return out;
   }
 
-  return { list: () => list.map(pub), get: (id) => pub(find(id)), raw: (id) => find(id) || null, setJobInfo: (fn) => { jobInfo = fn; }, add, trust, probe, update, remove, probeAll, sample, sampleAll, metrics, load, flushMetrics: () => flushMetrics(true), knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
+  return { list: () => list.map(pub), get: (id) => pub(find(id)), raw: (id) => find(id) || null, setJobInfo: (fn) => { jobInfo = fn; }, setAfterTrust: (fn) => { afterTrust = fn; }, add, trust, probe, update, remove, probeAll, sample, sampleAll, metrics, load, flushMetrics: () => flushMetrics(true), knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
 }
 
 function mountDevices(app, { devices, publicDir }) {

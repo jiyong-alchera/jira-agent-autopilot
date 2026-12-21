@@ -60,3 +60,10 @@ test("device-pick-lines: 응답 JSON → 셸이 읽는 7줄", () => {
   const b = run({ ok: true, device: null, unmet: true, requires: ["gpu"], reason: "맞는 기기 없음\n— gpu 필요" });
   assert.deepStrictEqual(b.slice(0, 7), ["", "", "", "", "1", "gpu", "맞는 기기 없음 — gpu 필요"]);
 });
+
+test("pickDevice: needs(레포 도구) 를 못 갖춘 기기는 고르지 않음", () => {
+  const D = require("../device-match");
+  const devs = [{ id: "a", name: "a", enabled: true, hostKeys: [{}], status: "online", capabilities: ["os=mac", "tool:node"] }];
+  assert.strictEqual(D.pickDevice(devs, { requires: ["os=mac"], needs: ["tool:docker"] }).device, null);
+  assert.strictEqual(D.pickDevice(devs, { requires: ["os=mac"], needs: ["tool:node"] }).device.id, "a");
+});

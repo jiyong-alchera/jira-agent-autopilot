@@ -66,6 +66,54 @@ const api = {
   del: (p) => request(p, { method: "DELETE" }),
 };
 
+// 레포별 도구(LLM 분석) — 레포를 등록 · 저장하면 서버가 분석하고, 실행 장비 [설치] 가 이 결과로 도구를 깐다.
+function RepoToolchains({ pid, flash }) {
+  const [st, setSt] = useState(null);
+  const [extra, setExtra] = useState({});
+  const load = async () => { try { const r = await api.get(`/api/projects/${pid}/toolchains`); if (r.ok) setSt(r); } catch {} };
+  useEffect(() => { load(); }, [pid]);
+  const busy = st && st.repos.some((r) => r.state === "analyzing" || r.state === "queued");
+  useEffect(() => { if (!busy) return; const t = setInterval(load, 5000); return () => clearInterval(t); }, [busy, pid]);
+  const analyze = async (repo) => { const r = await api.post(`/api/projects/${pid}/toolchains/analyze`, repo ? { repo } : {}); flash(r.ok ? `분석 대기열에 넣었습니다: ${(r.queued || []).join(", ") || "이미 분석 중"}` : (r.message || "실패")); load(); };
+  const saveExtra = async (repo) => {
+    const r = await (await fetch(`/api/projects/${pid}/toolchains/${encodeURIComponent(repo)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ extra: extra[repo] }) })).json();
+    flash(r.ok ? `${repo} 수동 도구를 저장했습니다` : (r.message || "저장 실패")); if (r.ok) { setExtra((p) => { const n = { ...p }; delete n[repo]; return n; }); load(); }
+  };
+  const chip = (k, v) => `${k}${v.versions && v.versions.length ? "@" + v.versions.join("/") : ""}`;
+  if (!st) return null;
+  return (
+    <div className="mt-3 pt-3 border-t border-slate-700/60">
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-sm text-slate-300 inline-flex items-center gap-1">레포별 도구 (실행 장비 설치용)
+          <InfoTip title="레포별 도구" text={"레포를 추가하거나 주소 · 브랜치를 바꿔 저장하면 LLM 이 그 레포(파일 목록 · 버전 파일 · CI 워크플로 · Dockerfile)를 읽어 빌드 · 테스트에 필요한 도구와 버전을 정리합니다. LLM 이 실패하면 규칙 기반 감지 결과를 씁니다.\n\n[실행 장비] 화면의 프로젝트 [설치] 가 이 목록으로 기기에 도구를 깔고, 카드 배정 때도 그 카드 레포의 도구를 갖춘 기기만 고릅니다.\n\n수동 칸: 'docker, python@3.12' 처럼 더하고 '-playwright' 처럼 앞에 - 를 붙이면 뺍니다."} />
+        </span>
+        <Btn color="slate" onClick={() => analyze("")}>{busy ? "분석 중…" : "전체 다시 분석"}</Btn>
+      </div>
+      {st.repos.map((r) => (
+        <div key={r.repo} className="text-xs py-1.5 border-b border-slate-800">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-medium text-slate-200 w-40 truncate" title={r.url}>{r.repo}</span>
+            {r.state === "analyzing" && <span className="text-indigo-300">분석 중…</span>}
+            {r.state === "queued" && <span className="text-slate-400">대기</span>}
+            {r.state === "none" && <span className="text-amber-300/80">분석 전</span>}
+            {Object.entries(r.toolchain || {}).map(([k, v]) => <span key={k} className="px-1.5 py-0.5 rounded bg-slate-700/70 text-slate-200" title={(v.from || []).join("\n")}>{chip(k, v)}</span>)}
+            {r.method && <span className={`px-1.5 py-0.5 rounded ${r.method === "llm" ? "bg-indigo-500/20 text-indigo-200" : "bg-slate-600/40 text-slate-300"}`}>{r.method === "llm" ? "LLM" : "규칙"}</span>}
+            <button onClick={() => analyze(r.repo)} className="ml-auto text-[11px] text-slate-400 hover:text-indigo-300">다시 분석</button>
+          </div>
+          {r.notes && <div className="text-slate-400 mt-0.5 pl-40">{r.notes}</div>}
+          {r.error && <div className="text-rose-300/90 mt-0.5 pl-40">{r.error}</div>}
+          <div className="flex items-center gap-1.5 mt-1 pl-40">
+            <input value={extra[r.repo] !== undefined ? extra[r.repo] : r.extra} onChange={(e) => setExtra({ ...extra, [r.repo]: e.target.value })} placeholder="수동: docker, python@3.12, -playwright"
+              className="flex-1 bg-slate-800 border border-slate-700 rounded px-2 py-1 text-[11px]" />
+            {extra[r.repo] !== undefined && <button onClick={() => saveExtra(r.repo)} className="text-[11px] text-emerald-300 hover:text-emerald-200">저장</button>}
+          </div>
+        </div>
+      ))}
+      {st.repos.length > 0 && <p className="text-[11px] text-slate-500 mt-1">프로젝트 합계: {Object.entries(st.merged || {}).map(([k, v]) => chip(k, v)).join(" · ") || "-"}</p>}
+    </div>
+  );
+}
+
 // 오래된 작업 정리 — 미리보기로 지울 대상·크기를 보고, [지금 정리] 로 바로 실행
 function CleanupControls() {
   const [busy, setBusy] = useState("");
@@ -889,6 +937,7 @@ function ProjectCard({ proj, onDeleted, flash, jumpTo }) {
             </div>
           );
         })}
+        <RepoToolchains pid={PID} flash={flash} />
         <p className="text-xs text-slate-500 mt-1">name 은 카드 라벨(repo_&lt;name&gt;)에 쓰이니 짧은 슬러그 권장. repo 마다 'env 대상경로'와 'env' 내용을 따로 지정 가능. env 우선순위: 카드 전용(card-envs/&lt;KEY&gt;.env) &gt; repo 전용.</p>
       </div>
       </SubSection>

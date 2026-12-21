@@ -786,9 +786,12 @@ app.get("/api/health", (req, res) => res.json({ ok: true }));
 
 // ----- 프로젝트 관리 -----
 app.get("/api/projects", (req, res) => res.json({ ok: true, projects: listProjects(), defaultId: defaultProjectId() }));
+// toolchains(레포별 도구 분석 결과)는 서버가 관리한다 — 화면이 들고 있던 옛 값으로 덮지 않게 저장 본문에서 뺀다.
+const withoutServerFields = (b) => { const { toolchains, ...rest } = b || {}; return rest; };
 app.post("/api/projects", (req, res) => {
-  const saved = saveProject(req.body || {});
-  res.json({ ok: true, project: saved });
+  const saved = saveProject(withoutServerFields(req.body));
+  const analyzing = projectToolchains.onProjectSaved(saved.id);
+  res.json({ ok: true, project: getProject(saved.id) || saved, analyzing });
 });
 app.delete("/api/projects/:id", (req, res) => { removeProject(req.params.id); res.json({ ok: true }); });
 app.get("/api/projects/:id/credentials", (req, res) => {
@@ -806,8 +809,9 @@ app.get("/api/config", (req, res) => res.json(getConfig()));
 app.post("/api/config", (req, res) => {
   const id = defaultProjectId();
   const body = req.body || {};
-  const saved = id ? saveProject({ ...body, id }) : saveProject({ name: body.projectKey || "기본 프로젝트", ...body });
-  res.json({ ok: true, config: saved });
+  const saved = id ? saveProject({ ...withoutServerFields(body), id }) : saveProject({ name: body.projectKey || "기본 프로젝트", ...withoutServerFields(body) });
+  const analyzing = projectToolchains.onProjectSaved(saved.id);
+  res.json({ ok: true, config: getProject(saved.id) || saved, analyzing });
 });
 app.get("/api/credentials", (req, res) => res.json(maskCreds(getCreds())));
 app.post("/api/credentials", (req, res) => {
@@ -2526,6 +2530,34 @@ const devicesMod = require("./devices");
 const devices = devicesMod.createDevices({ stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices") });
 const deviceJobsMod = require("./device-jobs");
 const deviceMatch = require("./device-match");
+// 레포별 도구 분석(LLM) — 레포를 등록하면 저절로, 화면 [다시 분석] 으로도
+const projectToolchains = require("./project-toolchains").createProjectToolchains({
+  getProject, saveProject, listProjects, normalizeRepos: lib.normalizeRepos, credsOf: getProjectCreds,
+  llmFor: (pid) => { const cfg = getProject(pid); const cred = getProjectCreds(pid); return (prompt) => runClaude(prompt, cred, lib.resolveEngine(cfg), 300000); },
+  log: (m) => console.log(m),
+});
+app.get("/api/projects/:id/toolchains", (req, res) => {
+  const st = projectToolchains.status(req.params.id);
+  if (!st) return res.status(404).json({ ok: false, message: "프로젝트 없음" });
+  res.json({ ok: true, repos: st, merged: projectToolchains.merged(req.params.id) });
+});
+app.post("/api/projects/:id/toolchains/analyze", (req, res) => {
+  const cfg = getProject(req.params.id);
+  if (!cfg) return res.status(404).json({ ok: false, message: "프로젝트 없음" });
+  const want = (req.body || {}).repo;
+  const names = lib.normalizeRepos(cfg).map((r) => r.name).filter((n) => !want || n === want);
+  if (!names.length) return res.status(404).json({ ok: false, message: "레포를 찾을 수 없습니다" });
+  res.json({ ok: true, queued: names.filter((n) => projectToolchains.enqueue(cfg.id, n)) });
+});
+app.patch("/api/projects/:id/toolchains/:repo", (req, res) => {
+  try { projectToolchains.setExtra(req.params.id, req.params.repo, (req.body || {}).extra); res.json({ ok: true, repos: projectToolchains.status(req.params.id) }); }
+  catch (e) { res.status(e.code || 500).json({ ok: false, message: e.message }); }
+});
+// 실행 장비 프로젝트별 설치
+const deviceSetupMod = require("./device-setup");
+const deviceSetup = deviceSetupMod.createDeviceSetup({ devices, toolchains: projectToolchains, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), log: (m) => console.log(m) });
+devices.setAfterTrust((id) => deviceSetup.startAll(id));
+deviceSetupMod.mountDeviceSetup(app, { setup: deviceSetup });
 const deviceJobs = deviceJobsMod.createDeviceJobs({ devices, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices"), srcRoot: path.join(SCRIPTS_DIR, "repos") });
 devices.setJobInfo((id) => deviceJobs.find(id));
 deviceJobsMod.mountDeviceJobs(app, { jobs: deviceJobs });
@@ -2540,8 +2572,10 @@ app.post("/api/devices/pick", async (req, res) => {
     let planText = "";
     try { planText = fs.readFileSync(path.join(stateDirOf(cfg), `${key}.plan.out`), "utf8"); } catch {}
     const need = deviceMatch.cardRequires({ labels, planText, projectRequires: cfg.deviceRequires });
-    const pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, local: need.local, policy: cfg.devicePolicy || "required", active: (id) => deviceJobs.active(id).length });
-    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...need, ...pick });
+    const cardRepos = labels.filter((l) => l.startsWith(lib.REPO_LABEL_PREFIX || "repo_")).map((l) => l.slice((lib.REPO_LABEL_PREFIX || "repo_").length));
+    const needs = require("./toolchain").needsOf(projectToolchains.merged(cfg.id, cardRepos));
+    const pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, needs, local: need.local, policy: cfg.devicePolicy || "required", active: (id) => deviceJobs.active(id).length });
+    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...need, needs, cardRepos, ...pick });
   } catch (e) { fail(res, e); }
 });
 devicesMod.mountDevices(app, { devices, publicDir: path.join(ROOT, "public") });

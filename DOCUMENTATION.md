@@ -733,6 +733,12 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | PATCH | `/api/devices/:id` | `name · labels · enabled · workDir · maxJobs` 만 변경(host · user 는 바꿀 수 없음 — 삭제 후 다시 추가) |
 | DELETE | `/api/devices/:id` | 기기 삭제와 전용 known_hosts 의 그 호스트 키 제거 |
 | POST | `/api/devices/:id/run` | 원격 실행(이 맥 루프백 요청만, 아니면 403). body `{project, key, cmd, src, phase?, timeoutSec?, sync?}` — `src`(이 맥의 `repos/` 아래 작업 폴더)를 기기 `~/<workDir>/<project>/<key>/` 로 동기화한 뒤 `cmd` 를 돌린다. 응답은 평문 스트림이고 끝 줄이 `@@exit <코드>`. 호출 쪽 연결이 끊기면 기기 작업도 멈춘다. 기기 꺼짐 · 연결 안 됨 · 동시 실행 상한(`maxJobs`) · 같은 카드 실행 중이면 409 |
+| GET | `/api/projects/:id/toolchains` | 레포별 도구 분석 상태 · 결과(`repos[]`: state analyzing/queued/done/none, method llm/rules, toolchain, notes, error, extra)와 프로젝트 합계 `merged` |
+| POST | `/api/projects/:id/toolchains/analyze` | body `{repo?}` — 그 레포(없으면 전체)를 분석 대기열에 넣는다 |
+| PATCH | `/api/projects/:id/toolchains/:repo` | body `{extra}` — 수동 도구(`docker, python@3.12, -playwright`) |
+| GET | `/api/devices/:id/setup` | 기기의 활성 프로젝트별 설치 상태 · 도구 · 단계 결과 |
+| POST | `/api/devices/:id/setup` | body `{project?}` — 그 프로젝트(없으면 모든 활성 프로젝트) 설치를 차례로 시작 |
+| GET | `/api/devices/:id/setup/:project/log` | 설치 로그(text) |
 | POST | `/api/devices/pick` | body `{project, key}` — 카드 라벨(`worker-*`) · plan 출력의 `REQUIRES:` · 프로젝트 `deviceRequires` 로 조건을 모으고, 정책(`devicePolicy`)과 기기 상태(연결 · 바쁨 · 동시 실행)로 기기를 고른다. 응답 `{device, requires, sources, local, unmet, reason}` |
 | GET | `/api/devices/jobs?device=&limit=50` | 원격 실행 기록(최근순, 최대 200건 보관) |
 | POST | `/api/devices/:id/jobs/:jobId/stop` | 실행 중인 원격 작업의 프로세스 그룹을 멈춘다(TERM → 3초 뒤 KILL) |
@@ -1114,7 +1120,7 @@ claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사�
 
 - **준비(기기마다 한 번, 사람이):** SSH 켜기(macOS 「원격 로그인」, Linux `sshd`), 이 맥의 공개키를 그 기기 계정의 `~/.ssh/authorized_keys` 에 넣기. 비밀번호 인증은 쓰지 않습니다(`BatchMode=yes`). 전용 계정(예: `autopilot`)을 권합니다.
 - **추가:** 호스트 · 계정(· 포트 · 키 · 라벨)을 넣으면 `ssh-keyscan` 으로 호스트 키를 받아 지문을 보여 줍니다. 이 맥의 `~/.ssh/known_hosts` 에 같은 키가 있으면 「이 맥 known_hosts 와 일치」가 붙습니다. **[이 지문 신뢰]** 를 눌러야 전용 known_hosts(`repos/.state/devices/known_hosts`)에 저장하고 접속합니다. 이후 접속은 `StrictHostKeyChecking=yes` 라 키가 바뀌면 「호스트 키 바뀜」으로 멈춥니다.
-- **사양 수집:** 고정 스크립트(`devices.js` 의 `PROBE_SCRIPT`)만 `ssh … sh -s` 로 보내 OS · 버전 · CPU 구조 · 코어 · 메모리 · 남은 디스크 · GPU · 도구 버전(node · npm · git · gh · go · java · python3 · docker · dotnet · cargo · claude · Isaac Sim)을 모읍니다. 등록 때, [사양 다시 수집], 그리고 30분마다(켜진 기기만) 돕니다. 실행에 실패한 도구(macOS 의 java · python3 껍데기 등)는 없는 것으로 칩니다.
+- **사양 수집:** 고정 스크립트(`devices.js` 의 `PROBE_SCRIPT`)만 `ssh … sh -s` 로 보내 OS · 버전 · CPU 구조 · 코어 · 메모리 · 남은 디스크 · GPU · 도구 버전(node · npm · corepack · git · gh · go · java · mvn · python3 · uv · docker · colima · xcodebuild · pod · sdkmanager · dotnet · cargo · claude · Isaac Sim)을 모읍니다. 등록 때, [사양 다시 수집], 그리고 30분마다(켜진 기기만) 돕니다. 실행에 실패한 도구(macOS 의 java · python3 껍데기 등)는 없는 것으로 칩니다.
 - **매칭 능력(`capabilities`):** 사양에서 자동으로 `os=mac|linux`, `arch=arm64|x64`, `gpu`(Apple · Intel 내장 GPU 제외), `tool:<이름>` 을 만들고, 사람이 붙인 라벨(예: `a6000`, `qa-device`)을 더합니다. 다음 단계의 기기 배정이 이것과 카드의 조건을 맞춥니다.
 - **리소스 관제:** 켜진 기기마다 1분 간격으로 고정 스크립트(`METRICS_SCRIPT`)를 돌려 CPU 사용률, 부하 평균(1 · 5 · 15분), 메모리 사용률(macOS 는 `memory_pressure` 기준), 홈 디스크 사용률, NVIDIA GPU 사용률 · 메모리, 그 기기에서 도는 원격 실행 수(`aw-job:` 태그가 붙은 프로세스)를 모읍니다. 표본 하나에 1~2초 걸리고, SSH 연결은 `ControlMaster`(`~/.ssh/aw-%C`, 3분 유지)로 재사용합니다. 이력은 최근 24시간만 `repos/.state/devices/metrics/<id>.json` 에 5분마다 저장합니다. 지표와 함께 그 기기의 프로세스 목록(`ps`)도 받아 원격 실행 작업(태그가 붙은 프로세스와 그 자손)을 카드별로 묶고, 나머지는 이 맥 부하 패널과 같은 규칙(`lib-monitor.js`)으로 나눕니다(수집에 쓴 셸과 그 자식은 제외). 작업별 표의 단계(`phase`) · 명령은 원격 실행 기록에서 가져옵니다. 오토파일럿 작업이 돌고 있는 기기는 15초, 쉬는 기기는 1분 간격으로 수집합니다. [실행 장비] 화면에는 기기마다 사용률 막대와 최근 1시간 CPU · 메모리 추이(마우스를 올리면 그 시각 값)가 나오고, 대시보드 「오토파일럿 부하」 패널 위에는 **이 맥 | 기기 …** 탭이 생겨 기기를 고르면 같은 패널(요약 4칸 · CPU 추이 · 작업별 표)이 그 기기 데이터로 그려집니다(기기 탭은 15초 갱신, 추이는 최근 1시간). 기기의 작업은 [실행 장비] 화면 「최근 원격 실행」의 **[중지]** 로 멈춥니다(이 맥의 남은 프로세스 [정리] 와는 별개). CPU · 메모리 90% 이상이거나 디스크 95% 이상이면 「바쁨」으로 표시하고, 다음 단계의 기기 배정이 잠시 건너뜁니다. 수집이 실패하면 「연결 안 됨」, 다시 닿으면 「연결됨」으로 돌아옵니다.
 - **원격 실행(`bin/remote-run`):** 작업 폴더에서 `remote-run --device <id|이름> -- <명령>` 을 부르면 그 폴더를 기기로 동기화하고 명령을 돌려, 출력은 그대로 흘리고 기기 쪽 종료 코드로 끝납니다. `remote-run --list` 는 등록된 기기 · 능력 · 바쁨 여부를 보여 줍니다.
@@ -1129,6 +1135,12 @@ claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사�
   - **고르는 순서:** 조건을 모두 갖춘 켜진 기기 중 연결됨 · 바쁘지 않음 · 동시 실행 여유가 있는 것 → 조건에 없는 특수 능력(GPU · Windows · 사람이 붙인 라벨)이 적은 일반 기기 → 지금 원격 작업이 적은 기기.
   - **기기가 정해지면:** 에이전트 환경에 `AW_DEVICE` · `AW_KEY` · `AW_PHASE` 와 `bin/` 이 PATH 로 들어가고, 지시문에 「빌드 · 테스트는 `remote-run -- '<명령>'` 으로 그 기기에서, git · gh · Jira 는 이 맥에서, 기기 연결 실패면 이 맥에서 같은 검증 후 PR 본문에 기재, PR 검증 절에 `실행 장비: <이름>` 과 명령 · 결과」가 붙습니다. 실행 로그에 `>> [KEY] 실행 장비: <이름> — <사유>` 가 남습니다.
   - **조건은 있는데 맞는 기기가 없으면:** 멈추지 않습니다. 이 맥에서 할 수 있는 검증을 끝까지 하고, 그 환경에서만 확인할 수 있는 항목을 PR 본문에 「실행 환경 미검증(<조건>)」 목록으로 남기게 합니다.
+- **레포별 도구 분석(LLM):** 프로젝트 설정에서 레포를 추가하거나 주소 · 브랜치를 바꿔 저장하면, 서버가 그 레포를 GitHub API 로 읽어(파일 트리 + `go.mod` · `.nvmrc` · `package.json` · `pom.xml` · `build.gradle` · `pyproject.toml` · `.python-version` · CI 워크플로 · Dockerfile · README 등) 프로젝트 엔진(LLM)에 넘기고, 빌드 · 단위 테스트 · E2E 에 필요한 도구와 버전을 JSON 으로 받아 프로젝트의 `toolchains.<레포>` 에 저장합니다(`project-toolchains.js` · `toolchain.js`). 도구 이름은 고정 목록(node · pnpm · yarn · playwright · go · java · maven · gradle · android-sdk · python · uv · docker · docker-compose · xcode · cocoapods · rust · dotnet)만 받습니다. LLM 이 실패하면 규칙 기반 감지 결과를 쓰고 사유를 남깁니다. 한 번에 한 레포씩 돌고, 클론은 하지 않습니다. 설정 화면 Git Repositories 아래 「레포별 도구」에서 결과 · 근거(마우스 올림) · 방식(LLM/규칙)을 보고, **[다시 분석]** · **[전체 다시 분석]** 과 수동 칸(`docker, python@3.12` 더하기 · `-playwright` 빼기)으로 고칩니다. 화면이 저장할 때 보낸 `toolchains` 는 무시합니다(서버가 관리).
+- **프로젝트별 설치:** [실행 장비] 화면 기기 카드의 「프로젝트 설치」 표에서 활성 프로젝트마다 **[설치]**(다시 설치) 버튼을 누르거나 **[모든 프로젝트 설치]** 를 누릅니다. 지문을 신뢰해 처음 연결될 때도 모든 활성 프로젝트 설치가 저절로 돕니다. 그 프로젝트 레포들의 도구를 합쳐 고정 레시피(`toolchain.js` `macInstallScript`)로 스크립트를 만들어 `ssh … bash -s` 로 돌립니다.
+  - **macOS 레시피(Homebrew, sudo 없음):** node@<주 버전>(+ corepack 으로 pnpm · yarn) · go(정확한 버전은 `go.mod` toolchain 으로 go 가 받음) · openjdk@<버전>(버전마다) + maven · uv + `uv python install <버전>` · docker CLI + compose + buildx + **colima**(`colima start`, `brew services` 로 재부팅 후에도) · android-commandlinetools + sdkmanager(platform · build-tools) · cocoapods · Xcode 는 있는지만 확인. Playwright 브라우저는 레포마다 실행 때 `npx playwright install` 로 받고, dotnet 은 관리자 비밀번호가 필요해 건너뜁니다. 이미 깔린 것은 그대로 둡니다. Homebrew 가 없으면 사람이 한 번 설치해야 한다고 멈춥니다.
+  - **경로:** 링크는 `~/autopilot-worker/tools/bin`, `JAVA_HOME` · `ANDROID_HOME` 등은 `~/autopilot-worker/tools/env.sh` 에 적고, 원격 실행과 사양 수집이 이 파일을 읽습니다.
+  - **기록:** 기기 · 프로젝트별 상태(대기 · 설치 중 · 완료 · 일부 실패 · 실패), 도구별 결과(✓ · ✗ · –)와 로그(`repos/.state/devices/setup/<기기>--<프로젝트>.log`, 최근 400KB). 같은 기기는 한 번에 한 프로젝트씩. 끝나면 사양을 다시 모아 `tool:go` · `tool:docker` · `tool:mvn` 같은 능력이 갱신됩니다. macOS 기기만 지원합니다.
+- **카드 레포 도구 → 배정 조건:** `/api/devices/pick` 은 카드의 `repo_<이름>` 라벨 레포(없으면 프로젝트 전체)의 도구를 `tool:*` 능력(`needs`)으로 바꿔, 기기를 쓰기로 했을 때 그 도구를 갖춘 기기만 고릅니다. `needs` 는 기기를 쓸 이유는 아니라서 「카드 조건이 있을 때만」 정책에서는 조건이 없는 카드를 이 맥에 둡니다.
 - **상태:** `host-key-pending`(지문 확인 필요) · `online` · `offline` · `auth-failed`(키 인증 실패) · `host-key-changed`.
 - **기록:** `repos/.state/devices/devices.json`(커밋되지 않음). 비밀번호 · 토큰은 저장하지 않습니다.
 - Windows 기기는 아직 사양 수집을 지원하지 않습니다(다음 단계에서 PowerShell 판 추가).
@@ -1195,6 +1207,9 @@ loop-work/                     # (= 저장소 루트)
    ├─ console.js               # 오토파일럿 콘솔 허브 · 엔진 어댑터 · Claude 로컬 세션 목록 · 연동 규격(manifest)
    ├─ console-routes.js        # 콘솔 HTTP 라우트(/console · /api/console/*)
    ├─ devices.js               # 실행 장비: SSH 기기 등록 · 호스트 키 확인 · 사양 수집 · /api/devices
+   ├─ toolchain.js             # 레포 도구 감지(규칙) · LLM 분석 프롬프트/해석 · macOS 설치 스크립트 생성
+   ├─ project-toolchains.js    # 프로젝트 레포별 도구 분석 대기열 · toolchains 저장 · 합계
+   ├─ device-setup.js          # 실행 장비 프로젝트별 설치(ssh) · 기록 · /api/devices/:id/setup
    ├─ device-match.js          # 카드 조건(라벨 · REQUIRES: · 프로젝트 기본값) ↔ 기기 능력 맞추기 · /api/devices/pick 판단
    ├─ device-pick-lines.js     # /api/devices/pick 응답을 run-jira-agent.sh 가 읽는 줄 형식으로
    ├─ device-jobs.js           # 원격 실행: 작업 폴더 동기화(rsync) · SSH 실행 · 작업 기록 · 중지 · /api/devices/:id/run

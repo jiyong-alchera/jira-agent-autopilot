@@ -14,7 +14,7 @@ const MAX_TIMEOUT_SEC = 3 * 60 * 60;
 const KEEP_JOBS = 200;
 // 동기화에서 빼는 것 — 기기 쪽에서 설치 · 빌드한 결과는 --delete 에도 남는다.
 const SYNC_EXCLUDES = [".git/", "node_modules/", ".next/", ".turbo/", ".gradle/", "build/", "dist/", "target/", ".aw-run.pid"];
-const REMOTE_PATH = 'export PATH="$HOME/.local/bin:$HOME/autopilot-worker/tools/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH"';
+const REMOTE_PATH = 'export PATH="$HOME/.local/bin:$HOME/autopilot-worker/tools/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH"; [ -f "$HOME/autopilot-worker/tools/env.sh" ] && . "$HOME/autopilot-worker/tools/env.sh"';
 
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
