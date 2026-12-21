@@ -728,6 +728,7 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | POST | `/api/devices` | 기기 추가(body `{name?, host, user, port?, keyPath?, labels?, workDir?}`). host 는 사내망 주소만. `ssh-keyscan` 으로 호스트 키를 받아 `pendingHostKeys`(지문 · 이 맥 known_hosts 일치 여부)를 돌려주고 상태는 `host-key-pending` |
 | POST | `/api/devices/:id/trust` | body `{fingerprint}` — 받은 호스트 키 중 하나와 같아야 전용 known_hosts 에 저장하고 곧바로 사양 수집 |
 | POST | `/api/devices/:id/probe` | 사양 다시 수집 |
+| GET | `/api/devices/:id/metrics?hours=1` | 실시간 지표 이력(최대 24시간). 목록 API 의 각 기기에는 마지막 표본 `live` 와 바쁨 사유 `busy` 가 붙는다 |
 | PATCH | `/api/devices/:id` | `name · labels · enabled · workDir · maxJobs` 만 변경(host · user 는 바꿀 수 없음 — 삭제 후 다시 추가) |
 | DELETE | `/api/devices/:id` | 기기 삭제와 전용 known_hosts 의 그 호스트 키 제거 |
 | GET | `/api/console/conversations/:id` | 대화와 요청 전체(`?events=1` 이면 실행 과정 포함) |
@@ -1102,12 +1103,13 @@ tail -f loop-plan.log loop-build.log
 
 ### 7.7 실행 장비 — 사내 기기에서 빌드 · 테스트
 
-claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사내 기기(Windows 버그 → Windows PC, GPU 실측 → GPU PC)에서 빌드 · 테스트만 SSH 로 돌리는 구조의 1단계입니다. 대시보드 제목 옆 **[실행 장비]**(`/devices`)에서 관리합니다. 지금은 기기 등록과 사양 수집까지이고, 원격 실행(`remote-run`)과 카드별 기기 배정은 다음 단계입니다.
+claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사내 기기(Windows 버그 → Windows PC, GPU 실측 → GPU PC)에서 빌드 · 테스트만 SSH 로 돌리는 구조의 1단계입니다. 대시보드 제목 옆 **[실행 장비]**(`/devices`)에서 관리합니다. 지금은 기기 등록 · 사양 수집 · 리소스 관제까지이고, 원격 실행(`remote-run`)과 카드별 기기 배정은 다음 단계입니다.
 
 - **준비(기기마다 한 번, 사람이):** SSH 켜기(macOS 「원격 로그인」, Linux `sshd`), 이 맥의 공개키를 그 기기 계정의 `~/.ssh/authorized_keys` 에 넣기. 비밀번호 인증은 쓰지 않습니다(`BatchMode=yes`). 전용 계정(예: `autopilot`)을 권합니다.
 - **추가:** 호스트 · 계정(· 포트 · 키 · 라벨)을 넣으면 `ssh-keyscan` 으로 호스트 키를 받아 지문을 보여 줍니다. 이 맥의 `~/.ssh/known_hosts` 에 같은 키가 있으면 「이 맥 known_hosts 와 일치」가 붙습니다. **[이 지문 신뢰]** 를 눌러야 전용 known_hosts(`repos/.state/devices/known_hosts`)에 저장하고 접속합니다. 이후 접속은 `StrictHostKeyChecking=yes` 라 키가 바뀌면 「호스트 키 바뀜」으로 멈춥니다.
 - **사양 수집:** 고정 스크립트(`devices.js` 의 `PROBE_SCRIPT`)만 `ssh … sh -s` 로 보내 OS · 버전 · CPU 구조 · 코어 · 메모리 · 남은 디스크 · GPU · 도구 버전(node · npm · git · gh · go · java · python3 · docker · dotnet · cargo · claude · Isaac Sim)을 모읍니다. 등록 때, [사양 다시 수집], 그리고 30분마다(켜진 기기만) 돕니다. 실행에 실패한 도구(macOS 의 java · python3 껍데기 등)는 없는 것으로 칩니다.
 - **매칭 능력(`capabilities`):** 사양에서 자동으로 `os=mac|linux`, `arch=arm64|x64`, `gpu`(Apple · Intel 내장 GPU 제외), `tool:<이름>` 을 만들고, 사람이 붙인 라벨(예: `a6000`, `qa-device`)을 더합니다. 다음 단계의 기기 배정이 이것과 카드의 조건을 맞춥니다.
+- **리소스 관제:** 켜진 기기마다 1분 간격으로 고정 스크립트(`METRICS_SCRIPT`)를 돌려 CPU 사용률, 부하 평균(1 · 5 · 15분), 메모리 사용률(macOS 는 `memory_pressure` 기준), 홈 디스크 사용률, NVIDIA GPU 사용률 · 메모리, 그 기기에서 도는 오토파일럿 실행 수(`autopilot-worker/` 경로 프로세스)를 모읍니다. 표본 하나에 1~2초 걸리고, SSH 연결은 `ControlMaster`(`~/.ssh/aw-%C`, 3분 유지)로 재사용합니다. 이력은 최근 24시간만 `repos/.state/devices/metrics/<id>.json` 에 5분마다 저장합니다. [실행 장비] 화면에는 기기마다 사용률 막대와 최근 1시간 CPU · 메모리 추이(마우스를 올리면 그 시각 값)가, 대시보드 「오토파일럿 부하」 패널 아래에는 기기별 한 줄 요약이 나옵니다(30초 갱신). CPU · 메모리 90% 이상이거나 디스크 95% 이상이면 「바쁨」으로 표시하고, 다음 단계의 기기 배정이 잠시 건너뜁니다. 수집이 실패하면 「연결 안 됨」, 다시 닿으면 「연결됨」으로 돌아옵니다.
 - **상태:** `host-key-pending`(지문 확인 필요) · `online` · `offline` · `auth-failed`(키 인증 실패) · `host-key-changed`.
 - **기록:** `repos/.state/devices/devices.json`(커밋되지 않음). 비밀번호 · 토큰은 저장하지 않습니다.
 - Windows 기기는 아직 사양 수집을 지원하지 않습니다(다음 단계에서 PowerShell 판 추가).
@@ -1209,7 +1211,7 @@ loop-work/                     # (= 저장소 루트)
   `.gitignore`로 커밋에서 제외됩니다.
 - `credentials.json`은 로컬 평문 저장(권한 600). 공용 PC에서는 사용을 피하세요.
 - 대시보드는 기본으로 **모든 주소에서 접속을 받고 인증이 없습니다**(사내망의 누구나 열 수 있음). 특히 [오토파일럿 콘솔](#76-오토파일럿-콘솔--대화로-제어-에이전트-앱-연동)은 이 PC 사용자 권한으로 엔진(claude, 권한 모드는 사용자 설정)을 실행시키므로, 믿을 수 없는 네트워크에서는 `HOST=127.0.0.1` 또는 `CONSOLE_TOKEN` 을 켜세요. 인터넷에 포트를 직접 열지 마세요(필요하면 인증이 있는 터널).
-- [실행 장비](#77-실행-장비--사내-기기에서-빌드--테스트)는 이 맥의 SSH 키로 사내 기기에 접속합니다. 받는 주소는 사설 IP · `*.local` 뿐이고, 호스트 키는 화면에서 지문을 확인한 뒤에만 신뢰하며, 지금 기기로 보내는 명령은 고정된 사양 수집 스크립트뿐입니다. 대시보드에 인증이 없으므로 사내망의 누구나 기기를 추가 · 수집할 수 있다는 점에 유의하세요(원격 실행 단계에서 토큰 필수로 바꿀 예정).
+- [실행 장비](#77-실행-장비--사내-기기에서-빌드--테스트)는 이 맥의 SSH 키로 사내 기기에 접속합니다. 받는 주소는 사설 IP · `*.local` 뿐이고, 호스트 키는 화면에서 지문을 확인한 뒤에만 신뢰하며, 지금 기기로 보내는 명령은 고정된 사양 수집 · 지표 수집 스크립트뿐입니다. 대시보드에 인증이 없으므로 사내망의 누구나 기기를 추가 · 수집할 수 있다는 점에 유의하세요(원격 실행 단계에서 토큰 필수로 바꿀 예정).
 - Sentry 자동 처리의 환경 접근 정보(`env-access/`)는 로컬 평문(권한 600, gitignore)이며 Jira·PR 로 나가지 않습니다. 에이전트에게는
   '조회·재현만' 을 지시하지만 **프롬프트 지시일 뿐 기술적 차단이 아니므로**, 특히 prod 는 반드시 **읽기 전용 계정**으로 등록하세요.
 - `work.env`는 대상 repo로 복사되므로, 대상 repo의 `.gitignore`가 해당 파일명을 막는지 확인하세요(이중 안전).

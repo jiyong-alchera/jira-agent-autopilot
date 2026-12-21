@@ -7,6 +7,8 @@ const crypto = require("crypto");
 const { execFile } = require("child_process");
 
 const PROBE_INTERVAL_MS = 30 * 60 * 1000;
+const METRICS_INTERVAL_MS = 60 * 1000;
+const METRICS_KEEP_MS = 24 * 3600 * 1000;
 const DEFAULT_WORKDIR = "autopilot-worker";
 const TOOLS = ["node", "npm", "git", "gh", "go", "java", "python3", "docker", "dotnet", "cargo", "claude"];
 
@@ -88,6 +90,55 @@ if [ -d "$HOME/isaacsim" ]; then echo "tool.isaac-sim=$HOME/isaacsim"; elif [ -d
 echo "probe=ok"
 `;
 
+// 1분마다 도는 실시간 지표. 1~2초 안에 끝나는 명령만 쓴다.
+const METRICS_SCRIPT = `
+k=$(uname -s)
+if [ "$k" = Darwin ]; then
+  top -l 2 -n 0 -s 1 2>/dev/null | awk -F'[:,%]' '/CPU usage/{u=$2+$4} END{if(u!="")print "cpu="u}'
+  sysctl -n vm.loadavg | awk '{print "load1="$2; print "load5="$3; print "load15="$4}'
+  memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/{gsub("%","",$2); print "mem="100-$2}'
+else
+  a=$(awk '/^cpu /{print $2+$3+$4+$6+$7+$8, $2+$3+$4+$5+$6+$7+$8}' /proc/stat); sleep 1
+  b=$(awk '/^cpu /{print $2+$3+$4+$6+$7+$8, $2+$3+$4+$5+$6+$7+$8}' /proc/stat)
+  echo "$a $b" | awk '{d=$4-$2; if(d>0) printf "cpu=%.1f\\n", ($3-$1)*100/d}'
+  awk '{print "load1="$1; print "load5="$2; print "load15="$3}' /proc/loadavg
+  awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t>0) printf "mem=%.1f\\n", (t-a)*100/t}' /proc/meminfo
+  command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null | sed 's/ //g; s/^/gpu=/'
+fi
+df -Pk "$HOME" 2>/dev/null | awk 'NR==2{gsub("%","",$5); print "disk="$5}'
+echo "jobs=$(ps -axo command 2>/dev/null | grep -c '[a]utopilot-worker/')"
+echo "metrics=ok"
+`;
+
+function parseMetrics(text, at) {
+  const kv = {};
+  const gpus = [];
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const i = line.indexOf("=");
+    if (i <= 0) continue;
+    const k = line.slice(0, i).trim();
+    const v = line.slice(i + 1).trim();
+    if (k === "gpu") {
+      const [util, used, total] = v.split(",").map(Number);
+      if ([util, used, total].every(Number.isFinite)) gpus.push({ util, memUsedMB: used, memTotalMB: total });
+    } else kv[k] = v;
+  }
+  if (kv.metrics !== "ok") return null;
+  const num = (x) => { const n = Number(x); return Number.isFinite(n) ? Math.round(n * 10) / 10 : null; };
+  const pct = (x) => { const n = num(x); return n == null ? null : Math.max(0, Math.min(100, n)); };
+  return { at, cpu: pct(kv.cpu), load1: num(kv.load1), load5: num(kv.load5), load15: num(kv.load15), mem: pct(kv.mem), disk: pct(kv.disk), jobs: num(kv.jobs) || 0, gpus };
+}
+
+// 배정에서 잠시 건너뛸 만큼 바쁜지. 최근 표본 하나로 판단한다.
+function busyReason(live, { cpu = 90, mem = 90, disk = 95 } = {}) {
+  if (!live || !live.ok) return null;
+  const r = [];
+  if (live.cpu != null && live.cpu >= cpu) r.push(`CPU ${live.cpu}%`);
+  if (live.mem != null && live.mem >= mem) r.push(`메모리 ${live.mem}%`);
+  if (live.disk != null && live.disk >= disk) r.push(`디스크 ${live.disk}%`);
+  return r.length ? r.join(" · ") : null;
+}
+
 const OS_LABEL = { darwin: "mac", linux: "linux", windows: "windows" };
 
 function parseProbe(text) {
@@ -134,6 +185,7 @@ function capabilities(device) {
 
 function sshArgs(device, knownHostsFile, extra = []) {
   const a = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=yes",
+    "-o", "ControlMaster=auto", "-o", `ControlPath=${path.join(os.homedir(), ".ssh", "aw-%C")}`, "-o", "ControlPersist=180",
     "-o", `UserKnownHostsFile=${knownHostsFile}`, "-o", "ServerAliveInterval=15", "-p", String(device.port || 22)];
   if (device.keyPath) a.push("-i", path.resolve(device.keyPath.replace(/^~(?=\/)/, os.homedir())), "-o", "IdentitiesOnly=yes");
   return [...a, ...extra, `${device.user}@${device.host}`];
@@ -172,9 +224,21 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
   const knownHosts = path.join(stateDir, "known_hosts");
   let list = [];
   try { list = JSON.parse(fs.readFileSync(file, "utf8")).devices || []; } catch { list = []; }
+  const metricsDir = path.join(stateDir, "metrics");
+  fs.mkdirSync(metricsDir, { recursive: true });
+  const history = new Map();
+  const live = new Map();
+  const mfile = (id) => path.join(metricsDir, `${id}.json`);
+  for (const d of list) { try { history.set(d.id, JSON.parse(fs.readFileSync(mfile(d.id), "utf8")).filter((p) => now() - p.at < METRICS_KEEP_MS)); } catch { history.set(d.id, []); } }
+  let lastFlush = now();
+  const flushMetrics = (force) => {
+    if (!force && now() - lastFlush < 5 * 60 * 1000) return;
+    lastFlush = now();
+    for (const [id, pts] of history) { try { fs.writeFileSync(mfile(id), JSON.stringify(pts)); } catch {} }
+  };
   const save = () => { const tmp = file + ".tmp"; fs.writeFileSync(tmp, JSON.stringify({ devices: list }, null, 2)); fs.renameSync(tmp, file); };
   const find = (id) => list.find((d) => d.id === id);
-  const pub = (d) => d && ({ ...d, capabilities: capabilities(d) });
+  const pub = (d) => d && ({ ...d, capabilities: capabilities(d), live: live.get(d.id) || null, busy: busyReason(live.get(d.id)) });
   const err = (code, message) => Object.assign(new Error(message), { code });
 
   async function scanHostKeys(d) {
@@ -245,8 +309,41 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     const i = list.findIndex((d) => d.id === id);
     if (i < 0) throw err(404, "기기를 찾을 수 없습니다");
     const [d] = list.splice(i, 1); save();
+    history.delete(id); live.delete(id);
+    try { fs.unlinkSync(mfile(id)); } catch {}
     if (!list.some((x) => hostPattern(x) === hostPattern(d))) await exec("ssh-keygen", ["-R", hostPattern(d), "-f", knownHosts], { timeout: 10000 });
     return { ok: true, id };
+  }
+
+  async function sample(id) {
+    const d = find(id);
+    if (!d || !d.hostKeys) return null;
+    const at = now();
+    const r = await exec("ssh", sshArgs(d, knownHosts, ["-T"]).concat(["sh", "-s"]), { input: METRICS_SCRIPT, timeout: 20000 });
+    const m = r.code === 0 ? parseMetrics(r.stdout, at) : null;
+    if (m) {
+      live.set(id, { ...m, ok: true });
+      const pts = (history.get(id) || []).filter((p) => at - p.at < METRICS_KEEP_MS);
+      pts.push(m); history.set(id, pts);
+      if (d.status !== "online" && d.specs) { d.status = "online"; d.lastError = ""; save(); }
+    } else {
+      const msg = (r.stderr || r.stdout || "").trim().split("\n").slice(-2).join(" / ").slice(0, 300);
+      live.set(id, { at, ok: false, error: msg || `종료 코드 ${r.code}` });
+      if (d.status === "online") { d.status = "offline"; d.lastError = msg; save(); }
+    }
+    flushMetrics(false);
+    return live.get(id);
+  }
+
+  async function sampleAll() {
+    const targets = list.filter((d) => d.enabled && d.hostKeys && d.status !== "host-key-changed");
+    return Promise.all(targets.map((d) => sample(d.id).catch((e) => ({ id: d.id, error: e.message }))));
+  }
+
+  function metrics(id, { hours = 1 } = {}) {
+    if (!find(id)) return null;
+    const since = now() - Math.max(0.1, Math.min(24, Number(hours) || 1)) * 3600 * 1000;
+    return (history.get(id) || []).filter((p) => p.at >= since);
   }
 
   async function probeAll() {
@@ -255,7 +352,7 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     return out;
   }
 
-  return { list: () => list.map(pub), get: (id) => pub(find(id)), add, trust, probe, update, remove, probeAll, knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
+  return { list: () => list.map(pub), get: (id) => pub(find(id)), add, trust, probe, update, remove, probeAll, sample, sampleAll, metrics, flushMetrics: () => flushMetrics(true), knownHostsFile: knownHosts, sshArgs: (d, extra) => sshArgs(d, knownHosts, extra) };
 }
 
 function mountDevices(app, { devices, publicDir }) {
@@ -264,9 +361,14 @@ function mountDevices(app, { devices, publicDir }) {
   app.get("/api/devices", (req, res) => res.json({ ok: true, devices: devices.list() }));
   app.post("/api/devices", async (req, res) => { try { res.json({ ok: true, device: await devices.add(req.body || {}) }); } catch (e) { send(res, e); } });
   app.post("/api/devices/:id/trust", async (req, res) => { try { res.json({ ok: true, device: await devices.trust(req.params.id, String((req.body || {}).fingerprint || "")) }); } catch (e) { send(res, e); } });
+  app.get("/api/devices/:id/metrics", (req, res) => {
+    const pts = devices.metrics(req.params.id, { hours: req.query.hours });
+    if (!pts) return res.status(404).json({ ok: false, message: "기기를 찾을 수 없습니다" });
+    res.json({ ok: true, points: pts });
+  });
   app.post("/api/devices/:id/probe", async (req, res) => { try { res.json({ ok: true, device: await devices.probe(req.params.id) }); } catch (e) { send(res, e); } });
   app.patch("/api/devices/:id", (req, res) => { try { res.json({ ok: true, device: devices.update(req.params.id, req.body || {}) }); } catch (e) { send(res, e); } });
   app.delete("/api/devices/:id", async (req, res) => { try { res.json(await devices.remove(req.params.id)); } catch (e) { send(res, e); } });
 }
 
-module.exports = { createDevices, mountDevices, parseProbe, capabilities, sshArgs, isPrivateHost, normalizeInput, fingerprintOf, PROBE_SCRIPT, PROBE_INTERVAL_MS, DEFAULT_WORKDIR };
+module.exports = { createDevices, mountDevices, parseProbe, parseMetrics, busyReason, capabilities, sshArgs, isPrivateHost, normalizeInput, fingerprintOf, PROBE_SCRIPT, METRICS_SCRIPT, PROBE_INTERVAL_MS, METRICS_INTERVAL_MS, METRICS_KEEP_MS, DEFAULT_WORKDIR };

@@ -1722,6 +1722,38 @@ function LoadTrend({ history, cores }) {
   );
 }
 
+// 실행 장비(SSH 사내 기기) 한 줄 요약 — 자세한 추이는 /devices
+function DeviceStrip() {
+  const [devs, setDevs] = useState(null);
+  useEffect(() => {
+    let on = true;
+    const load = async () => { const r = await api.get("/api/devices"); if (on && r.ok) setDevs(r.devices); };
+    load(); const t = setInterval(load, 30000);
+    return () => { on = false; clearInterval(t); };
+  }, []);
+  if (!devs || !devs.length) return null;
+  const pct = (v) => (v == null ? "-" : `${Math.round(v)}%`);
+  return (
+    <div className="text-sm">
+      <div className="text-xs text-slate-400 mb-1">실행 장비 · 1분 간격 · <a href="/devices" target="_blank" rel="noopener" className="underline">자세히</a></div>
+      <div className="flex flex-wrap gap-2">
+        {devs.map((d) => {
+          const l = d.live;
+          const ok = l && l.ok;
+          return (
+            <span key={d.id} className={`inline-flex items-center gap-2 rounded border px-2 py-1 ${d.busy ? "border-rose-500/50 bg-rose-500/10" : "border-slate-700 bg-slate-800/60"}`}>
+              <span className="font-semibold">{d.name}</span>
+              {ok ? <span className="text-slate-300">CPU {pct(l.cpu)} · 메모리 {pct(l.mem)} · 디스크 {pct(l.disk)}{(l.gpus || []).length ? ` · GPU ${l.gpus.map((g) => pct(g.util)).join("/")}` : ""}{l.jobs ? ` · 실행 ${l.jobs}` : ""}</span>
+                : <span className="text-slate-500">{d.enabled ? (d.status === "online" ? "수집 대기" : "연결 안 됨") : "꺼짐"}</span>}
+              {d.busy && <span className="text-rose-300">바쁨</span>}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function LoadMonitor({ flash }) {
   const [d, setD] = useState(null);
   const [cleaning, setCleaning] = useState("");
@@ -1774,6 +1806,7 @@ function LoadMonitor({ flash }) {
               sub={`프로세스 ${d.autopilot.count}개 · 기타 ${gb(d.other.rss)}`} />
           </div>
           <LoadTrend history={d.history} cores={sys.cores} />
+          <DeviceStrip />
           {orphans.length > 0 && (
             <div className="text-sm rounded-lg border px-3 py-2 bg-amber-500/10 text-amber-200 border-amber-500/40">
               <div>▲ 러너 없이 남은 프로세스 — 테스트 서버가 정리되지 않은 경우가 많습니다. 러너가 끝날 때·병합 뒤 작업 폴더를 지울 때 자동 정리되고, 남은 것은 여기서 정리합니다.</div>
