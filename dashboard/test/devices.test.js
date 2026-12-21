@@ -177,3 +177,26 @@ test("지표 수집: 이력 보관 · 24시간 지난 값 버림 · 실패 시 �
   await devs.remove(d.id);
   assert.ok(!fs.existsSync(path.join(dir, "metrics", `${d.id}.json`)));
 });
+
+test("buildLoad: 기기 ps 를 이 맥 부하 패널 모양으로", () => {
+  const text = [
+    "cpu=20", "load1=2.4", "load5=2", "load15=1.5", "mem=40", "memFree=60", "cores=8", "memTotalBytes=17179869184",
+    "swap=total = 2048.00M  used = 512.00M  free = 1536.00M", "disk=30", "jobs=0", "metrics=ok", "@@ps",
+    "  100     1  50.0  204800 01:00 node /Users/u/autopilot-worker/x/run-jira-agent.sh AML-1 build",
+    "  101   100  25.0  102400 00:30 go test ./...",
+    "  200     1   3.0   10240 10:00 /usr/sbin/mdworker",
+    "  300   299   0.0    1024 00:00 sh -s",
+    "  301   300  90.0    2048 00:00 ps -axo pid=,ppid=,pcpu=,rss=,etime=,command=",
+  ].join("\n");
+  const m = D.parseMetrics(text, 5);
+  assert.strictEqual(m.cores, 8);
+  assert.strictEqual(m.memFreePct, 60);
+  assert.deepStrictEqual(m.swap, { total: 2048 * 1048576, used: 512 * 1048576 });
+  const ld = D.buildLoad(text, m);
+  assert.strictEqual(ld.system.cores, 8);
+  assert.strictEqual(ld.system.ratio, 0.3);
+  assert.strictEqual(ld.groups.length, 1);
+  assert.strictEqual(ld.groups[0].key, "AML-1");
+  assert.strictEqual(ld.autopilot.cpu, 75);
+  assert.strictEqual(ld.other.cpu, 3, "수집 셸과 그 자식(ps)은 빼고 센다");
+});

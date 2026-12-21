@@ -1665,9 +1665,9 @@ const coresText = (cpu) => `${(cpu / 100).toFixed(1)}코어`;
 const durText = (s) => (!s ? "-" : s >= 3600 ? `${Math.floor(s / 3600)}시간 ${Math.floor((s % 3600) / 60)}분` : `${Math.floor(s / 60)}분`);
 const PHASE_LABEL = { plan: "plan", build: "build", review: "리뷰·CI", epic: "에픽 러너", sentry: "Sentry 확인", cycle: "사이클" };
 
-function LoadTrend({ history, cores }) {
+function LoadTrend({ history, cores, title = "CPU 사용 30분 추이 (전체 용량 대비)", every = "10초" }) {
   const [hover, setHover] = useState(null);
-  if (!history || history.length < 2) return <p className="text-xs text-slate-500">추이는 수집이 몇 번 쌓이면 보입니다(10초 간격).</p>;
+  if (!history || history.length < 2) return <p className="text-xs text-slate-500">추이는 수집이 몇 번 쌓이면 보입니다({every} 간격).</p>;
   const cap = Math.max(1, cores) * 100;
   const W = 600, H = 120;
   const t0 = history[0].t, t1 = history[history.length - 1].t, span = Math.max(1, t1 - t0);
@@ -1691,7 +1691,7 @@ function LoadTrend({ history, cores }) {
   return (
     <div>
       <div className="flex items-center gap-4 text-xs text-slate-400 mb-1">
-        <span className="font-semibold text-slate-300">CPU 사용 30분 추이 (전체 용량 대비)</span>
+        <span className="font-semibold text-slate-300">{title}</span>
         <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded-sm" style={{ background: LOAD_COLORS.ap }} />오토파일럿</span>
         <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded-sm" style={{ background: LOAD_COLORS.other }} />기타</span>
       </div>
@@ -1722,42 +1722,24 @@ function LoadTrend({ history, cores }) {
   );
 }
 
-// 실행 장비(SSH 사내 기기) 한 줄 요약 — 자세한 추이는 /devices
-function DeviceStrip() {
-  const [devs, setDevs] = useState(null);
-  useEffect(() => {
-    let on = true;
-    const load = async () => { const r = await api.get("/api/devices"); if (on && r.ok) setDevs(r.devices); };
-    load(); const t = setInterval(load, 30000);
-    return () => { on = false; clearInterval(t); };
-  }, []);
-  if (!devs || !devs.length) return null;
-  const pct = (v) => (v == null ? "-" : `${Math.round(v)}%`);
-  return (
-    <div className="text-sm">
-      <div className="text-xs text-slate-400 mb-1">실행 장비 · 1분 간격 · <a href="/devices" target="_blank" rel="noopener" className="underline">자세히</a></div>
-      <div className="flex flex-wrap gap-2">
-        {devs.map((d) => {
-          const l = d.live;
-          const ok = l && l.ok;
-          return (
-            <span key={d.id} className={`inline-flex items-center gap-2 rounded border px-2 py-1 ${d.busy ? "border-rose-500/50 bg-rose-500/10" : "border-slate-700 bg-slate-800/60"}`}>
-              <span className="font-semibold">{d.name}</span>
-              {ok ? <span className="text-slate-300">CPU {pct(l.cpu)} · 메모리 {pct(l.mem)} · 디스크 {pct(l.disk)}{(l.gpus || []).length ? ` · GPU ${l.gpus.map((g) => pct(g.util)).join("/")}` : ""}{l.jobs ? ` · 실행 ${l.jobs}` : ""}</span>
-                : <span className="text-slate-500">{d.enabled ? (d.status === "online" ? "수집 대기" : "연결 안 됨") : "꺼짐"}</span>}
-              {d.busy && <span className="text-rose-300">바쁨</span>}
-            </span>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 function LoadMonitor({ flash }) {
   const [d, setD] = useState(null);
   const [cleaning, setCleaning] = useState("");
-  const load = useCallback(async () => { const r = await api.get("/api/monitor/load"); if (r.ok) setD(r); }, []);
+  // "local" = 이 맥, 그 밖은 실행 장비 id. 같은 패널을 그 기기 데이터로 그린다.
+  const [target, setTarget] = useState("local");
+  const [devs, setDevs] = useState([]);
+  const isLocal = target === "local";
+  const dev = devs.find((x) => x.id === target);
+  useEffect(() => {
+    let on = true;
+    const f = async () => { const r = await api.get("/api/devices"); if (on && r.ok) setDevs(r.devices.filter((x) => x.hostKeys)); };
+    f(); const t = setInterval(f, 30000);
+    return () => { on = false; clearInterval(t); };
+  }, []);
+  const load = useCallback(async () => {
+    const r = await api.get(target === "local" ? "/api/monitor/load" : `/api/devices/${target}/load`);
+    if (r.ok) setD({ ...r, target });
+  }, [target]);
   const cleanup = async (g) => {
     const list = (g.orphans || []).map((o) => `· ${o.label} (pid ${o.pid}, ${mb(o.rss)})`).join("\n");
     if (!window.confirm(`${g.key} 작업 폴더에서 러너 없이 남은 프로세스를 종료할까요?\n\n${list}\n\n· SIGTERM 을 보내고 5초 뒤 남은 것만 강제 종료합니다(자식 프로세스 포함).\n· ${g.key} 러너가 다시 돌고 있으면 정리하지 않습니다.`)) return;
@@ -1770,11 +1752,12 @@ function LoadMonitor({ flash }) {
       setTimeout(load, 6500);
     }
   };
-  useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, [load]);
-  const sys = d && d.system;
+  useEffect(() => { setD(null); load(); const t = setInterval(load, target === "local" ? 5000 : 15000); return () => clearInterval(t); }, [load, target]);
+  const cur = d && d.target === target ? d : null;
+  const sys = cur && cur.system;
   const lv = LEVEL_STYLE[(sys && sys.level) || "ok"];
   const cap = sys ? Math.max(1, sys.cores) * 100 : 100;
-  const groups = (d && d.groups) || [];
+  const groups = (cur && cur.groups) || [];
   const nCards = groups.filter((g) => g.kind === "card" && g.runnerAlive).length;
   const orphans = groups.filter((g) => g.orphanCount > 0);
   const share = (v) => `${Math.round((v / cap) * 100)}%`;
@@ -1786,9 +1769,28 @@ function LoadMonitor({ flash }) {
     </div>
   );
   return (
-    <Section title={`📈 오토파일럿 부하${sys ? ` · ${lv.label}` : ""} · 카드 ${nCards}건`} collapsible defaultOpen
-      right={<span className="text-xs text-slate-500">5초 갱신 · 서버가 10초마다 수집, 최근 30분 보관</span>}>
-      {!sys ? <p className="text-slate-500 text-sm">불러오는 중…</p> : (
+    <Section title={`📈 오토파일럿 부하 · ${isLocal ? "이 맥" : (dev ? dev.name : "기기")}${sys ? ` · ${lv.label}` : ""} · 카드 ${nCards}건`} collapsible defaultOpen
+      right={<span className="text-xs text-slate-500">{isLocal ? "5초 갱신 · 서버가 10초마다 수집, 최근 30분 보관" : "15초 갱신 · 기기는 1분(작업 중 15초)마다 SSH 로 수집, 최근 1시간 표시"}</span>}>
+      {devs.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-3" role="tablist" aria-label="부하를 볼 기기">
+          {[{ id: "local", name: "이 맥" }, ...devs].map((x) => {
+            const l = x.live;
+            const on = target === x.id;
+            const sub = x.id === "local" ? "" : (l && l.ok ? `CPU ${Math.round(l.cpu ?? 0)}% · 메모리 ${Math.round(l.mem ?? 0)}%` : x.enabled ? "연결 안 됨" : "꺼짐");
+            const lvx = l && l.ok && l.level && l.level !== "ok" ? LEVEL_STYLE[l.level] : null;
+            return (
+              <button key={x.id} role="tab" aria-selected={on} onClick={() => setTarget(x.id)}
+                className={`text-sm px-3 py-1.5 rounded-lg border ${on ? "bg-indigo-600 border-indigo-500 text-white" : "bg-slate-800/60 border-slate-700 text-slate-300 hover:border-slate-500"}`}>
+                <span className="font-semibold">{x.name}</span>{sub && <span className={on ? "text-indigo-100" : "text-slate-400"}> · {sub}</span>}
+                {lvx && <span className="ml-1">{lvx.icon} {lvx.label}</span>}
+              </button>
+            );
+          })}
+          <a href="/devices" target="_blank" rel="noopener" className="text-xs text-slate-400 underline self-center">실행 장비 관리</a>
+        </div>
+      )}
+      {!isLocal && cur && !sys ? <p className="text-slate-500 text-sm">{cur.live && !cur.live.ok ? `수집 실패 — ${cur.live.error}` : "첫 수집을 기다리는 중입니다(최대 1분)."}</p> :
+       !sys ? <p className="text-slate-500 text-sm">불러오는 중…</p> : (
         <div className="space-y-4">
           {sys.level !== "ok" && (
             <div className={`text-sm rounded-lg border px-3 py-2 ${lv.cls}`}>
@@ -1800,14 +1802,14 @@ function LoadMonitor({ flash }) {
               sub={`${sys.ratio}×코어 · 5분 ${sys.load5.toFixed(1)} · 15분 ${sys.load15.toFixed(1)}`} />
             <Tile label="메모리 여유" value={sys.memFreePct == null ? "-" : `${sys.memFreePct}%`}
               sub={`전체 ${gb(sys.memTotal)} · 스왑 ${gb(sys.swap.used)} / ${gb(sys.swap.total)}`} />
-            <Tile label="오토파일럿 CPU" value={share(d.autopilot.cpu)}
-              sub={`${coresText(d.autopilot.cpu)} · 기타 ${share(d.other.cpu)}`} />
-            <Tile label="오토파일럿 메모리" value={gb(d.autopilot.rss)}
-              sub={`프로세스 ${d.autopilot.count}개 · 기타 ${gb(d.other.rss)}`} />
+            <Tile label="오토파일럿 CPU" value={share(cur.autopilot.cpu)}
+              sub={`${coresText(cur.autopilot.cpu)} · 기타 ${share(cur.other.cpu)}`} />
+            <Tile label="오토파일럿 메모리" value={gb(cur.autopilot.rss)}
+              sub={`프로세스 ${cur.autopilot.count}개 · 기타 ${gb(cur.other.rss)}`} />
           </div>
-          <LoadTrend history={d.history} cores={sys.cores} />
-          <DeviceStrip />
-          {orphans.length > 0 && (
+          {isLocal ? <LoadTrend history={cur.history} cores={sys.cores} />
+            : <LoadTrend history={cur.history} cores={sys.cores} title="CPU 사용 1시간 추이 (전체 용량 대비)" every={cur.groups && cur.groups.length ? "15초" : "1분"} />}
+          {isLocal && orphans.length > 0 && (
             <div className="text-sm rounded-lg border px-3 py-2 bg-amber-500/10 text-amber-200 border-amber-500/40">
               <div>▲ 러너 없이 남은 프로세스 — 테스트 서버가 정리되지 않은 경우가 많습니다. 러너가 끝날 때·병합 뒤 작업 폴더를 지울 때 자동 정리되고, 남은 것은 여기서 정리합니다.</div>
               <div className="flex flex-wrap gap-2 mt-2">
@@ -1823,7 +1825,7 @@ function LoadMonitor({ flash }) {
               </div>
             </div>
           )}
-          {groups.length === 0 ? <p className="text-slate-500 text-sm">지금 돌고 있는 오토파일럿 작업이 없습니다.</p> : (
+          {groups.length === 0 ? <p className="text-slate-500 text-sm">{isLocal ? "지금 돌고 있는 오토파일럿 작업이 없습니다." : "이 기기에서 돌고 있는 오토파일럿 작업이 없습니다(원격 실행은 다음 단계에서 붙습니다)."}</p> : (
             <table className="w-full text-sm table-fixed">
               <thead><tr className="text-left text-xs text-slate-400 border-b border-slate-700">
                 <th className="py-1 w-32">작업</th><th className="w-24">프로젝트</th><th className="w-28">단계</th>
@@ -1863,8 +1865,8 @@ function LoadMonitor({ flash }) {
                 })}
                 <tr className="text-slate-500">
                   <td className="py-1.5">기타</td><td colSpan="2" className="text-xs">대화형 세션·브라우저·Docker 등</td>
-                  <td className="text-xs pr-3 text-right">{coresText(d.other.cpu)}</td><td className="text-xs pr-3 text-right">{gb(d.other.rss)}</td>
-                  <td className="text-xs">{d.other.count}</td><td colSpan="2" />
+                  <td className="text-xs pr-3 text-right">{coresText(cur.other.cpu)}</td><td className="text-xs pr-3 text-right">{gb(cur.other.rss)}</td>
+                  <td className="text-xs">{cur.other.count}</td><td colSpan="2" />
                 </tr>
               </tbody>
             </table>

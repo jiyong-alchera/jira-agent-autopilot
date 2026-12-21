@@ -2524,11 +2524,11 @@ const devicesMod = require("./devices");
 const devices = devicesMod.createDevices({ stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices") });
 devicesMod.mountDevices(app, { devices, publicDir: path.join(ROOT, "public") });
 setInterval(() => { devices.probeAll().catch((e) => console.warn("[devices] 사양 수집 실패:", e.message)); }, devicesMod.PROBE_INTERVAL_MS).unref?.();
-// 실시간 지표(CPU · 메모리 · 디스크 · GPU)는 1분마다, 최근 24시간 보관
+// 실시간 지표(CPU · 메모리 · 디스크 · GPU · 프로세스)는 1분(작업 중이면 15초)마다, 최근 24시간 보관
 {
-  const tick = () => devices.sampleAll().catch((e) => console.warn("[devices] 지표 수집 실패:", e.message));
+  const tick = () => devices.sampleAll({ dueOnly: true }).catch((e) => console.warn("[devices] 지표 수집 실패:", e.message));
   setTimeout(tick, 5000).unref?.();
-  setInterval(tick, devicesMod.METRICS_INTERVAL_MS).unref?.();
+  setInterval(tick, devicesMod.METRICS_BUSY_INTERVAL_MS).unref?.();
 }
 
 // 파일 브리지 — ~/autopilot-bridge/inbox 의 .json 명령을 콘솔로 실행하고 outbox 에 결과를 쓴다. CONSOLE_BRIDGE=0 이면 끔.
