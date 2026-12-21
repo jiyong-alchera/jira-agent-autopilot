@@ -207,6 +207,7 @@ class ConsoleHub {
     this.convs = new Map();
     this.turnIndex = new Map();  // turnId → convId
     this.live = new Map();       // turnId → {child, listeners:Set}
+    this.viewedAt = new Map();   // convId → ms. 최근에 누가 열어 본 대화는 자동 보관에서 뺀다(메모리에만)
     if (stateDir) this._load();
   }
 
@@ -254,14 +255,69 @@ class ConsoleHub {
       id: c.id, title: c.title, backend: c.backend, sessionId: c.sessionId || "", cwd: c.cwd,
       createdAt: c.createdAt, updatedAt: c.updatedAt, turns: (c.turns || []).length,
       status: last ? last.status : "idle", statusLabel: STATUS_LABEL[last ? last.status : "idle"],
+      archived: !!c.archivedAt, archivedAt: c.archivedAt || "",
     };
   }
 
-  listConversations() {
-    return [...this.convs.values()].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).map((c) => this.summary(c));
+  // archived: false(기본) = 보관 안 된 것만, true = 보관된 것만, "all" = 전부
+  listConversations({ archived = false } = {}) {
+    return [...this.convs.values()]
+      .filter((c) => archived === "all" || !!c.archivedAt === !!archived)
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).map((c) => this.summary(c));
   }
 
   getConversation(id) { return this.convs.get(id) || null; }
+
+  markViewed(id) { if (this.convs.has(id)) this.viewedAt.set(id, this.now()); }
+
+  isRunning(c) { return (c.turns || []).some((t) => t.status === "running"); }
+
+  archive(id, on = true) {
+    const c = this.convs.get(id);
+    if (!c) throw Object.assign(new Error("대화를 찾을 수 없습니다"), { code: 404 });
+    if (on && this.isRunning(c)) throw Object.assign(new Error("실행 중인 대화는 보관할 수 없습니다"), { code: 409 });
+    if (on && !c.archivedAt) c.archivedAt = this.iso();
+    if (!on) delete c.archivedAt;
+    this._save(c);
+    return this.summary(c);
+  }
+
+  // 끝난 대화를 한꺼번에 보관. olderThanMs 를 주면 마지막 활동이 그보다 오래된 것만, keep 은 건너뛴다.
+  // 자동 보관(auto)일 때는 최근 viewMs 안에 열어 본 대화도 건너뛴다.
+  archiveDone({ olderThanMs = 0, keep = [], auto = false, viewMs = 30 * 60 * 1000 } = {}) {
+    const now = this.now();
+    const skip = new Set(keep);
+    const ids = [];
+    for (const c of this.convs.values()) {
+      if (c.archivedAt || skip.has(c.id) || this.isRunning(c)) continue;
+      if (olderThanMs > 0 && now - Date.parse(c.updatedAt || 0) < olderThanMs) continue;
+      if (auto && now - (this.viewedAt.get(c.id) || 0) < viewMs) continue;
+      c.archivedAt = this.iso();
+      this._save(c);
+      ids.push(c.id);
+    }
+    return ids;
+  }
+
+  // 보관된 지 오래된 대화를 지운다. 마지막 활동(updatedAt)이 olderThanMs 보다 오래된 것만.
+  purgeArchived({ olderThanMs, dryRun = false } = {}) {
+    const out = { removed: [], bytes: 0 };
+    if (!(olderThanMs > 0)) return out;
+    const now = this.now();
+    for (const c of [...this.convs.values()]) {
+      if (!c.archivedAt || this.isRunning(c)) continue;
+      if (now - Date.parse(c.updatedAt || 0) < olderThanMs) continue;
+      const p = this.stateDir ? path.join(this.stateDir, `${c.id}.json`) : "";
+      try { if (p) out.bytes += fs.statSync(p).size; } catch {}
+      out.removed.push(c.id);
+      if (dryRun) continue;
+      if (p) { try { fs.unlinkSync(p); } catch {} }
+      for (const t of c.turns || []) this.turnIndex.delete(t.id);
+      this.convs.delete(c.id);
+      this.viewedAt.delete(c.id);
+    }
+    return out;
+  }
 
   findBySession(sessionId) {
     if (!sessionId) return null;
@@ -313,6 +369,7 @@ class ConsoleHub {
     if (!c.turns.length && c.title === "새 대화") c.title = clip(text.replace(/\s+/g, " "), 40);
     c.turns.push(turn);
     c.updatedAt = turn.startedAt;
+    delete c.archivedAt;   // 보관된 대화에 다시 보내면 목록으로 돌아온다
     this.turnIndex.set(turn.id, c.id);
     this._save(c);
 
@@ -454,6 +511,9 @@ const UI_CONTRACT = {
     "#console-turn-id": "지금 보이는 답의 요청 ID",
     "#console-answer": "최종 답(일반 텍스트, 빈 줄 기준 문단 <p> 로 나뉨). aria-label 에 앞 300자",
     "#console-answer-text": "「답 전체를 텍스트로 열기」 링크 — /console/answer/<요청ID> 읽기 전용 페이지(#answer-body 에 문단 <p>)",
+    "#console-archive": "「이 대화 보관」 버튼 — 지금 대화를 보관함으로(실행 중이면 안 됨)",
+    "#console-archive-done": "「끝난 대화 모두 보관」 버튼",
+    "#console-show-archived": "「보관함 보기」 체크 — 세션 목록에 보관된 대화를 보인다",
     "#console-answer-summary": "답이 40자 이하일 때 「짧은 답 — 최종 답은 「…」 입니다」 문장",
     "#console-current": "지금 열린 대화: 제목 · 상태 · 대화 ID",
     "#console-done-mark": "답 끝 완료 표시 — 「— 완료 · 요청 ID …」",
@@ -478,7 +538,9 @@ function manifest({ baseUrl = "", version = "1", backends = [], authRequired = f
       turn: { method: "GET", path: "/api/console/turns/:id", query: { wait: "기다릴 최대 초", format: "text 면 답 텍스트만", events: "1 이면 실행 과정 포함" } },
       stream: { method: "GET", path: "/api/console/turns/:id/stream", returns: "SSE — event: event|answer|status|end" },
       cancel: { method: "POST", path: "/api/console/turns/:id/cancel" },
-      conversations: { method: "GET", path: "/api/console/conversations" },
+      conversations: { method: "GET", path: "/api/console/conversations", query: { archived: "1 이면 보관된 대화만, all 이면 전부(기본: 보관 안 된 대화만)" } },
+      archive: { method: "POST", path: "/api/console/conversations/:id/archive", body: { archived: "false 면 보관 해제(기본 true)" } },
+      archiveDone: { method: "POST", path: "/api/console/archive-done", body: { keep: "남길 대화 ID(들)", olderThanHours: "마지막 활동이 이보다 오래된 것만" }, returns: "{ok, archived, ids}" },
       conversation: { method: "GET", path: "/api/console/conversations/:id" },
       newConversation: { method: "POST", path: "/api/console/conversations", body: { backend: "엔진 ID", session: "이어받을 Claude 로컬 세션 ID" } },
       sessions: { method: "GET", path: "/api/console/sessions", query: { all: "1 이면 헤드리스 실행 세션까지" } },

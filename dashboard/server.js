@@ -546,7 +546,7 @@ function trimLogInPlace(file, cutoffMs, dryRun) {
 function runRetention({ dryRun } = {}) {
   const now = Date.now();
   const history = readHistoryLines();
-  const result = { at: new Date(now).toISOString(), dryRun: !!dryRun, bases: [], logs: [], totalKb: 0 };
+  const result = { at: new Date(now).toISOString(), dryRun: !!dryRun, bases: [], logs: [], logFiles: [], console: null, totalKb: 0 };
   let logDays = 0;
   for (const t of retentionTargets()) {
     const stateDir = path.join(t.base, ".state");
@@ -593,6 +593,38 @@ function runRetention({ dryRun } = {}) {
       } catch (e) { result.logs.push({ file: f, error: e.message }); }
     }
   }
+  if (logDays > 0) {
+    // 카드별 claude 실행 로그(agent-logs)와 대시보드 서버 로그(server-*.log) — 기록 보관 일수가 지난 파일을 지운다.
+    const active = new Set();
+    for (const t of retentionTargets()) {
+      let names = [];
+      try { names = fs.readdirSync(path.join(t.base, ".state")); } catch {}
+      for (const k of retentionActiveKeys(path.join(t.base, ".state"), names).active) active.add(k);
+    }
+    const dirs = new Set([path.join(SCRIPTS_DIR, "agent-logs")]);
+    for (const p of listProjects()) { const cfg = getProject(p.id); if (cfg && cfg.workDir) dirs.add(path.join(cfg.workDir, "agent-logs")); }
+    const sweep = (dir, opts, label) => {
+      let entries = [];
+      try { entries = fs.readdirSync(dir).map((n) => { try { return { name: n, mtimeMs: fs.statSync(path.join(dir, n)).mtimeMs, size: fs.statSync(path.join(dir, n)).size }; } catch { return null; } }).filter(Boolean); } catch { return; }
+      const pick = new Set(lib.oldLogFiles({ now, days: logDays, entries, ...opts }));
+      let n = 0, bytes = 0;
+      for (const e of entries) {
+        if (!pick.has(e.name)) continue;
+        if (!dryRun) { try { fs.unlinkSync(path.join(dir, e.name)); } catch { continue; } }
+        n += 1; bytes += e.size;
+      }
+      if (n) { result.logFiles.push({ dir: label, files: n, kb: Math.round(bytes / 1024) }); result.totalKb += Math.round(bytes / 1024); }
+    };
+    for (const d of dirs) sweep(d, { match: /\.log$/, keyOf: lib.agentLogKey, active }, path.relative(SCRIPTS_DIR, d) || d);
+    sweep(ROOT, { match: /^server-[\d-]+\.log$/ }, "dashboard/server-*.log");
+  }
+  // 보관된 콘솔 대화 — 마지막 활동 후 CONSOLE_RETENTION_DAYS 일(기본 7, 0=끔)이 지나면 지운다.
+  try {
+    const cd = lib.clampRetentionDays(process.env.CONSOLE_RETENTION_DAYS, lib.CONSOLE_RETENTION_DAYS_DEFAULT);
+    const r = consoleApp.hub.purgeArchived({ olderThanMs: cd * 86400000, dryRun });
+    result.console = { days: cd, removed: r.removed.length, kb: Math.round(r.bytes / 1024) };
+    result.totalKb += result.console.kb;
+  } catch (e) { result.console = { removed: 0, error: e.message }; }
   try { result.tmp = runTmpClean({ dryRun }); result.totalKb += result.tmp.freedKb; } catch (e) { result.tmp = { removed: 0, errors: [e.message] }; }
   if (!dryRun) lastRetention = result;
   return result;
@@ -654,8 +686,10 @@ function retentionSummary(r) {
   const docker = d ? d.containers + d.volumes + d.images : 0;
   const dockerLine = d && (docker || (d.pruned || []).length)
     ? `\n• Docker: 카드 ${d.cards.length}장 · 컨테이너 ${d.containers} · 볼륨 ${d.volumes} · 이미지 ${d.images}${(d.pruned || []).length ? ` · 비움 ${d.pruned.join(", ")}` : ""}${d.errors.length ? ` (실패 ${d.errors.length}건)` : ""}` : "";
-  return { clones, files, tmp, docker, logs: r.logs.filter((l) => l.kb).length, errors: errs, total: fmtKb(r.totalKb),
-    text: `🧹 오래된 작업 정리 — clone ${clones}개 · 기록 ${files}개 · 임시 ${tmp}개 · 로그 ${r.logs.filter((l) => l.kb).length}개 잘라냄, 합계 ${fmtKb(r.totalKb)}${errs ? ` (실패 ${errs}건)` : ""}${days ? `\n• 보관: ${days}` : ""}${dockerLine}` };
+  const logFiles = (r.logFiles || []).reduce((a, x) => a + x.files, 0);
+  const consoleN = (r.console && r.console.removed) || 0;
+  return { clones, files, tmp, docker, logs: r.logs.filter((l) => l.kb).length, logFiles, console: consoleN, errors: errs, total: fmtKb(r.totalKb),
+    text: `🧹 오래된 작업 정리 — clone ${clones}개 · 기록 ${files}개 · 임시 ${tmp}개 · 로그 ${r.logs.filter((l) => l.kb).length}개 잘라냄 · 로그 파일 ${logFiles}개 · 콘솔 대화 ${consoleN}개, 합계 ${fmtKb(r.totalKb)}${errs ? ` (실패 ${errs}건)` : ""}${days ? `\n• 보관: ${days}` : ""}${dockerLine}` };
 }
 
 async function scheduledRetention() {
@@ -2474,6 +2508,17 @@ app.post("/api/cleanup/run", async (req, res) => {
 const consoleRoutes = require("./console-routes");
 const consoleApp = consoleRoutes.createConsole({ scriptsDir: SCRIPTS_DIR, stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "console") });
 consoleRoutes.mountConsole(app, { hub: consoleApp.hub, publicDir: path.join(ROOT, "public"), token: CONSOLE_TOKEN, sessionsOpts: consoleApp.sessionsOpts });
+// 끝난 콘솔 대화 자동 보관 — 마지막 활동 후 CONSOLE_AUTO_ARCHIVE_HOURS 시간(기본 6, 0=끔). 최근 30분 안에 열어 본 대화는 건너뛴다.
+{
+  const h = Number(process.env.CONSOLE_AUTO_ARCHIVE_HOURS);
+  const hours = process.env.CONSOLE_AUTO_ARCHIVE_HOURS === undefined || process.env.CONSOLE_AUTO_ARCHIVE_HOURS === "" || !Number.isFinite(h) ? lib.CONSOLE_AUTO_ARCHIVE_HOURS_DEFAULT : h;
+  if (hours > 0) {
+    const tick = () => { try { const ids = consoleApp.hub.archiveDone({ olderThanMs: hours * 3600000, auto: true }); if (ids.length) console.log(`[console] 끝난 대화 ${ids.length}개 자동 보관`); } catch (e) { console.warn("[console] 자동 보관 실패:", e.message); } };
+    setTimeout(tick, 60 * 1000).unref?.();
+    setInterval(tick, 10 * 60 * 1000).unref?.();
+  }
+}
+
 // 파일 브리지 — ~/autopilot-bridge/inbox 의 .json 명령을 콘솔로 실행하고 outbox 에 결과를 쓴다. CONSOLE_BRIDGE=0 이면 끔.
 let consoleBridge = null;
 if (process.env.CONSOLE_BRIDGE !== "0") {

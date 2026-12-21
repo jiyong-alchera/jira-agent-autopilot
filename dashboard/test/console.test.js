@@ -227,3 +227,63 @@ test("화면 파일에 규격의 요소 ID 가 모두 있다", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "public", "console.html"), "utf8");
   for (const sel of Object.keys(C.UI_CONTRACT.elements)) assert.ok(html.includes(`id="${sel.slice(1)}"`), sel);
 });
+
+test("hub: 보관·자동 보관·보관 해제 — 실행 중인 대화와 최근 열어 본 대화는 건너뛴다", async () => {
+  const spawnFn = fakeSpawn();
+  const stateDir = tmp("cstate-");
+  let now = Date.parse("2026-12-21T00:00:00Z");
+  const H = 3600000;
+  const hub = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, env: ENV, now: () => now });
+  const finish = async (i, text) => { spawnFn.calls[i].emitLines([JSON.stringify({ type: "result", result: text })]); await flush(); await spawnFn.calls[i].close(0); };
+  const a = hub.send({ text: "오래된 조회" }); await finish(0, "a");
+  const b = hub.send({ text: "열어 본 대화" }); await finish(1, "b");
+  now += 7 * H;
+  const c = hub.send({ text: "실행 중" });
+  const d = hub.send({ text: "최근 대화" }); await finish(3, "d");
+  hub.markViewed(b.conversation.id);
+
+  assert.deepStrictEqual(hub.archiveDone({ olderThanMs: 6 * H, auto: true }), [a.conversation.id]);
+  assert.deepStrictEqual(hub.listConversations().map((x) => x.id).sort(), [b, c, d].map((x) => x.conversation.id).sort());
+  assert.deepStrictEqual(hub.listConversations({ archived: true }).map((x) => x.id), [a.conversation.id]);
+  assert.strictEqual(hub.listConversations({ archived: "all" }).length, 4);
+  assert.throws(() => hub.archive(c.conversation.id), (e) => e.code === 409);
+
+  // 손으로 모두 보관: keep 과 실행 중은 남긴다
+  assert.deepStrictEqual(hub.archiveDone({ keep: [d.conversation.id] }), [b.conversation.id]);
+  assert.strictEqual(hub.archive(d.conversation.id).archived, true);
+  assert.strictEqual(hub.archive(d.conversation.id, false).archived, false);
+
+  // 보관된 대화에 다시 보내면 목록으로 돌아온다
+  hub.send({ conversationId: a.conversation.id, text: "다시" });
+  assert.strictEqual(hub.summary(hub.getConversation(a.conversation.id)).archived, false);
+
+  // 보관 상태는 저장돼 다시 읽어도 남는다
+  const hub2 = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn: fakeSpawn(), env: ENV });
+  assert.strictEqual(hub2.summary(hub2.getConversation(b.conversation.id)).archived, true);
+});
+
+test("hub: 보관된 지 오래된 대화만 지운다(파일까지)", async () => {
+  const spawnFn = fakeSpawn();
+  const stateDir = tmp("cstate-");
+  let now = Date.parse("2026-12-01T00:00:00Z");
+  const D = 86400000;
+  const hub = new C.ConsoleHub({ stateDir, adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, env: ENV, now: () => now });
+  const finish = async (i) => { spawnFn.calls[i].emitLines([JSON.stringify({ type: "result", result: "x" })]); await flush(); await spawnFn.calls[i].close(0); };
+  const old = hub.send({ text: "오래된 보관" }); await finish(0);
+  const keepLive = hub.send({ text: "보관 안 함" }); await finish(1);
+  hub.archive(old.conversation.id);
+  now += 8 * D;
+  const fresh = hub.send({ text: "최근 보관" }); await finish(2);
+  hub.archive(fresh.conversation.id);
+
+  assert.deepStrictEqual(hub.purgeArchived({ olderThanMs: 0 }).removed, []);
+  const dry = hub.purgeArchived({ olderThanMs: 7 * D, dryRun: true });
+  assert.deepStrictEqual(dry.removed, [old.conversation.id]);
+  assert.ok(fs.existsSync(path.join(stateDir, `${old.conversation.id}.json`)));
+  const r = hub.purgeArchived({ olderThanMs: 7 * D });
+  assert.deepStrictEqual(r.removed, [old.conversation.id]);
+  assert.ok(r.bytes > 0);
+  assert.ok(!fs.existsSync(path.join(stateDir, `${old.conversation.id}.json`)));
+  assert.strictEqual(hub.getTurn(old.turn.id), null);
+  assert.ok(hub.getConversation(keepLive.conversation.id) && hub.getConversation(fresh.conversation.id));
+});

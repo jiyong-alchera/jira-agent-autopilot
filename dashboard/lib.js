@@ -1589,6 +1589,17 @@ function rebaseMergeUnsupported(stderr) {
   return /can(?:'|no)t be rebased|rebase merges? (?:is|are) not allowed/i.test(String(stderr || ""));
 }
 
+// 오래된 로그 파일 고르기 — 마지막 수정이 days 일보다 오래되고, 이름에서 뽑은 카드가 지금 처리 중이 아닌 것.
+// match: 대상 파일 이름 정규식, keyOf: 이름 → 카드 키(없으면 null)
+const CONSOLE_RETENTION_DAYS_DEFAULT = 7;
+const CONSOLE_AUTO_ARCHIVE_HOURS_DEFAULT = 6;
+function agentLogKey(name) { const m = /^([A-Z][A-Z0-9]+-\d+)-/.exec(String(name)); return m ? m[1] : null; }
+function oldLogFiles({ now, days, entries = [], match = /\.log$/, keyOf = () => null, active = new Set() }) {
+  if (!(days > 0)) return [];
+  const cutoff = now - days * 86400000;
+  return entries.filter((e) => match.test(e.name) && Number.isFinite(e.mtimeMs) && e.mtimeMs < cutoff && !active.has(keyOf(e.name))).map((e) => e.name);
+}
+
 // 리뷰 루프 진행 줄(">> [KEY] …") 가운데 마지막 것. 리뷰 에이전트가 아직 안 돌았을 때 review 탭에 지금 단계를 보여 준다.
 function reviewLoopStage(text, key) {
   const tag = `>> [${key}]`;
@@ -1601,7 +1612,7 @@ function reviewLoopStage(text, key) {
 }
 
 module.exports = {
-  epicOwnedBy, reviewLoopStage,
+  epicOwnedBy, reviewLoopStage, oldLogFiles, agentLogKey, CONSOLE_RETENTION_DAYS_DEFAULT, CONSOLE_AUTO_ARCHIVE_HOURS_DEFAULT,
   DEFAULT_CREDS, readJson, writeJson, slugify, triggerClause, detectJql,
   adfToText, adfSegments, toADF, mdInline, mdToADF, buildReplyADF, maskCreds, applyCreds, createStore, doneStatusList, effectiveDoneStatuses,
   REPO_LABEL_PREFIX, repoNameFromUrl, normalizeRepos, cardRepos, epicPrepareLabelDiff, REVIEW_APPROVED_MARKER,

@@ -719,7 +719,9 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | GET | `/api/console/turns/:id` | 요청 하나의 상태·답. `?wait=초` · `?format=text` · `?events=1`(실행 과정 포함) |
 | GET | `/api/console/turns/:id/stream` | 요청 하나의 실시간 진행(SSE) — `event`(도구 실행 등) · `answer` · `status` · `end`. 이미 끝난 요청이면 기록을 한 번에 보내고 닫는다 |
 | POST | `/api/console/turns/:id/cancel` | 실행 중인 요청 중단(그 요청의 엔진 프로세스 그룹에 SIGTERM, 5초 뒤 SIGKILL) |
-| GET / POST | `/api/console/conversations` | 콘솔 대화 목록 / 대화 만들기(body `{backend?, session?}` — 같은 Claude 세션이면 기존 대화를 돌려준다) |
+| GET / POST | `/api/console/conversations` | 콘솔 대화 목록(기본은 보관 안 된 대화만, `?archived=1` 보관함만, `?archived=all` 전부. 항목에 `archived`·`archivedAt`) / 대화 만들기(body `{backend?, session?}` — 같은 Claude 세션이면 기존 대화를 돌려준다) |
+| POST | `/api/console/conversations/:id/archive` | 대화 보관(body `{archived:false}` 면 보관 해제). 실행 중이면 409 |
+| POST | `/api/console/archive-done` | 끝난 대화 한꺼번에 보관(body `{keep?: 남길 대화 ID(들), olderThanHours?}`) → `{archived, ids}` |
 | GET | `/api/console/conversations/:id` | 대화와 요청 전체(`?events=1` 이면 실행 과정 포함) |
 | GET | `/api/console/sessions` | 이어받을 수 있는 **Claude 로컬 세션**(`~/.claude/projects` 중 loop-work 아래에서 시작된 것) — 기본은 사람이 터미널에서 연 대화형 세션(`entrypoint=cli`)만, `?all=1` 이면 헤드리스 실행까지. 제목(ai-title)·마지막 활동·`busy`(2분 안에 쓰임)·이미 이어받은 `conversation` |
 | GET | `/api/console/backends` | 콘솔 엔진 목록과 사용 가능 여부(`claude` · `command`) |
@@ -889,6 +891,8 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | 콘솔 토큰 | `CONSOLE_TOKEN` · `CONSOLE_TOKEN_FILE` | 토큰 파일 `~/.autopilot-console-token` | `CONSOLE_TOKEN` 이 우선, 없으면 토큰 파일(권한 600)을 서버 시작 때 읽는다. 토큰이 있으면 `/console`·`/api/console/*` 에 토큰 필요(`Authorization: Bearer` 또는 `?token=`, 없거나 틀리면 401). 단 **이 PC 에서 프록시 없이 바로 연 요청**(루프백 주소 · Host 가 localhost/127.0.0.1 · `X-Forwarded-*`/`Tailscale-*` 헤더 없음)은 토큰 없이 통과해 로컬 콘솔 화면이 그대로 열린다. **프록시를 거친 요청**(tailscale serve 등)은 경로와 관계없이 모든 API·화면에 토큰이 있어야 하고, 토큰이 설정되지 않았으면 전부 401. 토큰 파일을 바꾸면 대시보드를 다시 시작해야 반영 |
 | 콘솔 범용 엔진 명령 | `CONSOLE_COMMAND` | (없음) | `command` 엔진으로 쓸 CLI. `{prompt}` 가 있으면 그 자리에, 없으면 표준입력으로 넘긴다(예: `codex exec {prompt}`) |
 | 콘솔 모델 | `CONSOLE_MODEL` | (없음=claude 기본) | 콘솔 `claude` 엔진에 넘길 `--model` |
+| 콘솔 자동 보관 | `CONSOLE_AUTO_ARCHIVE_HOURS` | `6` | 끝난 콘솔 대화를 마지막 활동 후 이 시간이 지나면 보관함으로(10분마다 확인). 실행 중이거나 최근 30분 안에 열어 본 대화는 건너뛴다. `0`=끔 |
+| 콘솔 대화 보관 기간 | `CONSOLE_RETENTION_DAYS` | `7` | 보관된 콘솔 대화를 마지막 활동 후 이 일수가 지나면 하루 정리에서 지운다. `0`=끔 |
 | 콘솔 claude 실행 파일 | `CONSOLE_CLAUDE_BIN` | `claude` | 콘솔 `claude` 엔진의 실행 파일 경로 |
 | Anthropic 키 | `ANTHROPIC_API_KEY` | (없음) | 엔진=claude 인증(자격증명 `anthropicApiKey`) |
 | OpenAI 키 | `OPENAI_API_KEY` | (없음) | 엔진=codex 인증(자격증명 `openaiApiKey`) |
@@ -987,6 +991,8 @@ tail -f loop-plan.log loop-build.log
   - **clone 사본**: 완료 기록(`merge:merged`·`epic:task-done`·`build:already-done`)이 있고 `cloneRetentionDays`(기본 7) 지나면 삭제, 완료 기록이 없으면 `retentionDays`(기본 30) 지나면 삭제. 지우기 직전에 `<KEY>.lock` 을 다시 확인한다.
   - **`.state` 기록**: `retentionDays` 지난 카드의 plan·build·review 출력, `.images`·`.docs`, rebase 로그, pr-body 등을 지우고 **`<KEY>.summary.md`·`<KEY>.epic.json` 만 남긴다.** `history.jsonl` 은 건드리지 않는다(카드당 한 줄씩 남는 최소 기록).
   - **로그**: `loop-*.log` 에서 `retentionDays` 보다 오래된 `[YYYY-MM-DD HH:MM:SS]` 줄과 거기 딸린 줄을 잘라낸다. 루프가 `>>` 로 붙여 쓰는 중이라 파일을 바꿔치기하지 않고 같은 파일에 다시 쓴 뒤 truncate 한다.
+  - **로그 파일**: `agent-logs/*.log`(카드별 plan·build·review 실행 로그)와 `dashboard/server-*.log`(서버 재시작마다 생기는 로그) 가운데 마지막 수정이 `retentionDays` 보다 오래된 파일을 지운다. 지금 처리 중인 카드(락·결정 대기·끝나지 않은 에픽의 태스크)의 `agent-logs` 는 남긴다.
+  - **콘솔 대화**: 보관된 대화 가운데 마지막 활동 후 `CONSOLE_RETENTION_DAYS`(기본 7) 지난 것을 `repos/.state/console/` 에서 지운다. 보관되지 않은 대화는 지우지 않는다.
   - **임시 폴더(`$TMPDIR`)**: 설정 `tmpCleanPrefixes` 로 시작하고 `tmpRetentionHours`(기본 24)보다 오래된 항목을 지운다(`lib.tmpCleanPlan`). 지우기 전에 `ps` 명령줄을 읽어 **지금 돌고 있는 프로세스가 경로를 쓰는 항목은 남긴다**(`lib.tmpHeldNames` — 검사용 PostgreSQL `-D <tmp>/aml-pgtest-…` 등). `ps` 를 못 읽으면 아무것도 지우지 않는다. 하루 정리에 포함되고, 테스트 잔여물은 하루 수십 GB 씩 쌓일 수 있어 **6시간마다 따로** 한 번 더 돈다(로그만, Slack 없음). 확보량은 지우기 전후 디스크 여유 공간 차이로 잰다.
   - **건너뛰는 카드**: 락(`.lock`·`.review.lock`·`.reviewloop.lock`·`.epic.lock`)이나 `.decision.json` 이 있는 카드, 끝나지 않은(done·stopped 가 아닌) 에픽과 그 태스크·워커. 끝나지 않은 에픽 자체의 `epic-design.md`·`epic.opts.json` 도 남긴다.
   - **Docker 자원**(`lib-docker.js`): 이름 · compose 프로젝트 라벨 · 이미지 태그에 **카드 키**(`ekyb-1305` · `ekyb_1305` · `ekyb1305`, 프로젝트 설정 `dockerNameAliases` 의 별칭 접두사 — 예 `pai-pg` → `pai-pg-636`)가 든 컨테이너 · 볼륨 · 이미지만 대상이다. 카드 키가 없는 로컬 개발 스택(`aml-control-local` · `kyb-postgres` · `kyb-api_postgres_data`)과 기본 이미지(`postgres` · `wiremock` …)는 걸리지 않는다.
@@ -1230,6 +1236,8 @@ loop-work/                     # (= 저장소 루트)
 | 카드 상세에 **💡 제안 답변 패널이 안 보임** | plan 코멘트에 `제안:` 줄이 없음(옛 카드이거나 엔진이 형식을 안 지킴) | plan 을 다시 실행하면 제안이 포함된 코멘트가 새로 달린다. 파서는 `제안:` 으로 시작하는 줄만 인식한다(번호·불릿·`💡` 유무는 무관) |
 
 ---
+
+**대화 정리.** 세션 목록에는 보관 안 된 대화만 보인다. 끝난 대화는 `CONSOLE_AUTO_ARCHIVE_HOURS`(기본 6시간) 뒤 자동으로 보관되고(정기 조회처럼 한 번 묻고 끝나는 대화가 쌓이지 않게), 화면의 「이 대화 보관」(`#console-archive`)·「끝난 대화 모두 보관」(`#console-archive-done`, 지금 대화는 남김)·「보관함 보기」(`#console-show-archived`)로 손으로도 정리한다. 보관된 대화에 다시 보내면 목록으로 돌아온다. 보관된 지 `CONSOLE_RETENTION_DAYS`(기본 7일) 지난 대화는 하루 정리에서 지운다. manifest 1.3.
 
 ### PR 검색이 다른 카드의 PR 까지 끌어옴 (해결)
 

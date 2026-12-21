@@ -58,6 +58,12 @@
   </header>
 
   <div class="hint">지금 대화: <strong id="console-current">불러오는 중…</strong></div>
+  <div class="hint" id="console-tidy">
+    <button id="console-archive" type="button">이 대화 보관</button>
+    <button id="console-archive-done" type="button">끝난 대화 모두 보관</button>
+    <label><input id="console-show-archived" type="checkbox"> 보관함 보기</label>
+    <span id="console-tidy-note"></span>
+  </div>
   <div id="console-warning" class="card warnbox" hidden></div>
 
   <section class="card" aria-label="명령 입력">
@@ -241,20 +247,33 @@
 
   let sessionsCache = [];
   async function loadSessions() {
-    const [cv, ss] = await Promise.all([api("GET", "/api/console/conversations"), api("GET", "/api/console/sessions").catch(() => ({ sessions: [] }))]);
+    const [cv, ss] = await Promise.all([api("GET", "/api/console/conversations?archived=all"), api("GET", "/api/console/sessions").catch(() => ({ sessions: [] }))]);
     sessionsCache = ss.sessions || [];
     const sel = $("console-session"); sel.innerHTML = "";
     const add = (parent, value, text) => { const o = document.createElement("option"); o.value = value; o.textContent = text; parent.appendChild(o); return o; };
     add(sel, "", "(새 대화)");
+    const all = cv.conversations || [];
+    const showArchived = $("console-show-archived").checked;
+    const curId = state.conv && state.conv.id;
     const g1 = document.createElement("optgroup"); g1.label = "콘솔 대화";
-    for (const c of cv.conversations || []) add(g1, "c:" + c.id, `${c.title} · ${fmtTime(c.updatedAt)} · ${c.statusLabel}`);
+    for (const c of all) if (!c.archived || c.id === curId) add(g1, "c:" + c.id, `${c.title} · ${fmtTime(c.updatedAt)} · ${c.statusLabel}${c.archived ? " · 보관됨" : ""}`);
     if (g1.children.length) sel.appendChild(g1);
+    const archived = all.filter((c) => c.archived && c.id !== curId);
+    if (showArchived && archived.length) {
+      const g3 = document.createElement("optgroup"); g3.label = `보관함(${archived.length})`;
+      for (const c of archived) add(g3, "c:" + c.id, `${c.title} · ${fmtTime(c.updatedAt)} · ${c.statusLabel} · 보관됨`);
+      sel.appendChild(g3);
+    }
+    const live = all.filter((c) => !c.archived);
+    $("console-tidy-note").textContent = `대화 ${live.length}개 · 보관함 ${all.length - live.length}개`;
     const g2 = document.createElement("optgroup"); g2.label = "Claude 로컬 세션(이어받기)";
     for (const s of sessionsCache) { if (s.conversation) continue; add(g2, "s:" + s.id, `${s.title} · ${fmtTime(s.mtime)}${s.busy ? " · 사용 중일 수 있음" : ""}`); }
     if (g2.children.length) sel.appendChild(g2);
     sel.value = state.conv ? "c:" + state.conv.id : "";
-    const cur = state.conv && (cv.conversations || []).find((c) => c.id === state.conv.id);
-    $("console-current").textContent = cur ? `${cur.title} · ${cur.statusLabel} · 대화 ID ${cur.id}` : "새 대화";
+    const cur = state.conv && all.find((c) => c.id === state.conv.id);
+    $("console-current").textContent = cur ? `${cur.title} · ${cur.statusLabel}${cur.archived ? " · 보관됨" : ""} · 대화 ID ${cur.id}` : "새 대화";
+    $("console-archive").disabled = !cur || cur.status === "running";
+    $("console-archive").textContent = cur && cur.archived ? "보관 해제" : "이 대화 보관";
     sel.setAttribute("aria-label", "세션 선택 — 지금: " + $("console-current").textContent);
   }
 
@@ -303,6 +322,22 @@
   });
   $("console-retry").addEventListener("click", () => { if (state.current) send(state.current.text); });
   $("console-new").addEventListener("click", newConversation);
+  $("console-show-archived").addEventListener("change", () => loadSessions().catch((e) => alertBox(e.message)));
+  $("console-archive").addEventListener("click", async () => {
+    if (!state.conv) return;
+    const un = $("console-archive").textContent === "보관 해제";
+    try {
+      await api("POST", `/api/console/conversations/${encodeURIComponent(state.conv.id)}/archive`, { archived: !un });
+      if (un) await loadSessions(); else newConversation();
+    } catch (e) { alertBox(e.message); }
+  });
+  $("console-archive-done").addEventListener("click", async () => {
+    try {
+      const j = await api("POST", "/api/console/archive-done", { keep: state.conv ? [state.conv.id] : [] });
+      await loadSessions();
+      $("console-tidy-note").textContent += ` — 방금 ${j.archived}개 보관`;
+    } catch (e) { alertBox(e.message); }
+  });
   $("console-session").addEventListener("change", async (e) => {
     const v = e.target.value;
     if (!v) return newConversation();

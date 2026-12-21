@@ -155,3 +155,19 @@ test("tmpHeldNames: 명령줄의 임시 폴더 항목 이름(/var · /private/va
   ].join("\n");
   assert.deepStrictEqual(lib.tmpHeldNames(ps, T).sort(), ["aml-e2e-fresh-Ab", "aml-pgtest-11"]);
 });
+
+test("oldLogFiles: 기간이 지난 로그만, 처리 중인 카드의 로그는 남긴다", () => {
+  const entries = [
+    { name: "AML-1-build.log", mtimeMs: ago(40) },
+    { name: "AML-2-review.log", mtimeMs: ago(40) },
+    { name: "AML-3-plan.log", mtimeMs: ago(5) },
+    { name: "notes.txt", mtimeMs: ago(90) },
+    { name: "AML-4-build.log", mtimeMs: NaN },
+  ];
+  assert.deepStrictEqual(lib.oldLogFiles({ now: NOW, days: 30, entries, keyOf: lib.agentLogKey, active: new Set(["AML-2"]) }), ["AML-1-build.log"]);
+  assert.deepStrictEqual(lib.oldLogFiles({ now: NOW, days: 0, entries }), []);
+  const server = [{ name: "server-20261101-0900.log", mtimeMs: ago(45) }, { name: "server-20261218-131421.log", mtimeMs: ago(1) }, { name: "dashboard-server.log", mtimeMs: ago(99) }];
+  assert.deepStrictEqual(lib.oldLogFiles({ now: NOW, days: 30, entries: server, match: /^server-[\d-]+\.log$/ }), ["server-20261101-0900.log"]);
+  assert.strictEqual(lib.agentLogKey("PHYS-774-review.log"), "PHYS-774");
+  assert.strictEqual(lib.agentLogKey("render.log"), null);
+});

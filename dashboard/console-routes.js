@@ -3,7 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const C = require("./console");
 
-const MANIFEST_VERSION = "1.2";
+const MANIFEST_VERSION = "1.3";
 const WAIT_MAX_S = 600;
 
 function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, baseUrl = "" }) {
@@ -49,7 +49,25 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
     } catch (e) { sendErr(res, e); }
   });
 
-  app.get("/api/console/conversations", (req, res) => res.json({ ok: true, conversations: hub.listConversations() }));
+  app.get("/api/console/conversations", (req, res) => {
+    const q = req.query.archived;
+    const archived = req.query.all === "1" || q === "all" ? "all" : q === "1";
+    res.json({ ok: true, conversations: hub.listConversations({ archived }) });
+  });
+
+  app.post("/api/console/conversations/:id/archive", (req, res) => {
+    const on = !(req.body && (req.body.archived === false || req.body.archived === "false"));
+    try { res.json({ ok: true, conversation: hub.archive(req.params.id, on) }); } catch (e) { sendErr(res, e); }
+  });
+
+  // 끝난 대화 한꺼번에 보관. keep: 남길 대화 ID 목록(보통 지금 보고 있는 대화)
+  app.post("/api/console/archive-done", (req, res) => {
+    const b = req.body || {};
+    const keep = Array.isArray(b.keep) ? b.keep.map(String) : (b.keep ? [String(b.keep)] : []);
+    const hours = Number(b.olderThanHours);
+    const ids = hub.archiveDone({ keep, olderThanMs: Number.isFinite(hours) && hours > 0 ? hours * 3600000 : 0 });
+    res.json({ ok: true, archived: ids.length, ids });
+  });
 
   app.post("/api/console/conversations", (req, res) => {
     try {
@@ -61,6 +79,7 @@ function mountConsole(app, { hub, publicDir, token = "", sessionsOpts = {}, base
 
   app.get("/api/console/conversations/:id", (req, res) => {
     const c = hub.getConversation(req.params.id);
+    if (c) hub.markViewed(c.id);
     if (!c) return res.status(404).json({ ok: false, message: `대화를 찾을 수 없습니다: ${req.params.id}` });
     const withEvents = req.query.events === "1";
     res.json({ ok: true, conversation: hub.summary(c), turns: c.turns.map((t) => hub.publicTurn(t, { withEvents })) });
