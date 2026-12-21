@@ -123,7 +123,7 @@ ps -axo pid=,ppid=,pcpu=,rss=,etime=,command= 2>/dev/null
 `;
 
 function splitPs(text) {
-  const s = String(text || "");
+  const s = String(text || "").replace(/\r\n/g, "\n");
   const i = s.indexOf("\n@@ps\n");
   return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 6)];
 }

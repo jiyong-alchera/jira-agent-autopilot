@@ -97,3 +97,12 @@ test("deviceSetup: LLM 이 결과를 못 내면 mac 은 brew 레시피로, windo
   const noAgent = createDeviceSetup({ devices: fakeDevices("windows", []), toolchains, stateDir: fs.mkdtempSync(path.join(os.tmpdir(), "aw-setup-")), spawn });
   assert.throws(() => noAgent.start("d1", "p1"), /macOS/);
 });
+
+test("Git for Windows 의 uname(MINGW64) 도 windows · CRLF 지표의 프로세스 목록", async () => {
+  const r = await RS.detectPlatform(async () => ({ code: 0, stdout: "MINGW64_NT-10.0-26300\r\n" }), ["h"]);
+  assert.strictEqual(r.platform, "windows");
+  const text = "cpu=5\r\ncores=8\r\nmetrics=ok\r\n@@ps\r\n10 1 0 5000 0-00:01:00 explorer.exe\r\n";
+  const ld = D.buildLoad(text, D.parseMetrics(text, 1));
+  assert.strictEqual(ld.other.count, 1);
+  assert.match(RS.BOOT, /ProgressPreference='SilentlyContinue'/);
+});

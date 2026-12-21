@@ -4,6 +4,7 @@
 // Windows OpenSSH 의 기본 셸은 cmd.exe — 거기서 powershell 을 띄운다.
 const BOOT = [
   "$ErrorActionPreference='Continue'",
+  "$ProgressPreference='SilentlyContinue'",
   "$u=New-Object System.Text.UTF8Encoding $false",
   "[Console]::InputEncoding=$u; [Console]::OutputEncoding=$u; $OutputEncoding=$u",
   "$s=[Console]::In.ReadToEnd()",
@@ -29,6 +30,8 @@ async function detectPlatform(exec, sshArgs) {
   const a = await exec("ssh", sshArgs.concat(["uname", "-s"]), { timeout: 20000 });
   const k = String(a.stdout || "").trim().toLowerCase();
   if (a.code === 0 && /^(darwin|linux)/.test(k)) return { platform: k.startsWith("darwin") ? "mac" : "linux" };
+  // Git for Windows · MSYS · Cygwin 의 uname 이 PATH 에 있는 Windows
+  if (a.code === 0 && /^(mingw|msys|cygwin|windows)/.test(k)) return { platform: "windows" };
   const b = await exec("ssh", sshArgs.concat(PS_ARGS), { input: "[Environment]::OSVersion.Platform", timeout: 30000 });
   if (b.code === 0 && /win32nt/i.test(String(b.stdout))) return { platform: "windows" };
   const msg = String(b.stderr || a.stderr || b.stdout || a.stdout || "").trim().split("\n").slice(-3).join(" / ");
