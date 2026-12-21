@@ -245,7 +245,12 @@ cleanup_orphans() {
   command -v node >/dev/null 2>&1 || return 0
   node "${SELF_DIR}/cleanup-orphans.js" "${ISSUE_KEY}" --exclude-pid "$$" 2>/dev/null || true
 }
-on_exit() { release_lock; cleanup_orphans; }
+# 이 실행이 잡은 실행 장비 예약을 푼다(배정 때 AW_DEVICE 가 정해진 경우만).
+release_device() {
+  [[ -n "${AW_DEVICE:-}" && -n "${DASHBOARD_URL:-}" ]] || return 0
+  curl -s -m 5 -X POST -H 'Content-Type: application/json' -d "{\"key\":\"${ISSUE_KEY}\"}" "${DASHBOARD_URL}/api/devices/release" >/dev/null 2>&1 || true
+}
+on_exit() { release_lock; release_device; cleanup_orphans; }
 trap on_exit EXIT
 
 # ===== 대상 repo 목록 파싱 (CARD_REPOS: name\turl\tbaseBranch\tenvSrc\tenvDest; 없으면 REPO_URL 단일) =====

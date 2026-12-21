@@ -2530,6 +2530,7 @@ const devicesMod = require("./devices");
 const devices = devicesMod.createDevices({ stateDir: path.join(SCRIPTS_DIR, "repos", ".state", "devices") });
 const deviceJobsMod = require("./device-jobs");
 const deviceMatch = require("./device-match");
+const deviceReservations = require("./device-reservations").createReservations();
 // 레포별 도구 분석(LLM) — 레포를 등록하면 저절로, 화면 [다시 분석] 으로도
 const projectToolchains = require("./project-toolchains").createProjectToolchains({
   getProject, saveProject, listProjects, normalizeRepos: lib.normalizeRepos, credsOf: getProjectCreds,
@@ -2596,10 +2597,15 @@ app.post("/api/devices/pick", async (req, res) => {
     const need = deviceMatch.cardRequires({ labels, planText, projectRequires: cfg.deviceRequires });
     const cardRepos = labels.filter((l) => l.startsWith(lib.REPO_LABEL_PREFIX || "repo_")).map((l) => l.slice((lib.REPO_LABEL_PREFIX || "repo_").length));
     const needs = require("./toolchain").needsOf(projectToolchains.merged(cfg.id, cardRepos));
-    const pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, needs, local: need.local, policy: cfg.devicePolicy || "required", active: (id) => deviceJobs.active(id).length });
-    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...need, needs, cardRepos, ...pick });
+    // 원격 실행 중인 작업 + 다른 카드의 예약을 함께 세어 동시 실행 여유를 본다.
+    const pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, needs, local: need.local, policy: cfg.devicePolicy || "required",
+      active: (id) => Math.max(deviceJobs.active(id).filter((j) => j.key !== key).length, 0) + deviceReservations.countOn(id, key) });
+    if (pick.device) deviceReservations.reserve(key, pick.device.id); else deviceReservations.release(key);
+    res.json({ ok: true, key, policy: cfg.devicePolicy || "required", ...need, needs, cardRepos, ...pick, reserved: !!pick.device });
   } catch (e) { fail(res, e); }
 });
+app.post("/api/devices/release", (req, res) => res.json({ ok: true, released: deviceReservations.release(String((req.body || {}).key || "")) }));
+app.get("/api/devices/reservations", (req, res) => res.json({ ok: true, reservations: deviceReservations.list() }));
 devicesMod.mountDevices(app, { devices, publicDir: path.join(ROOT, "public") });
 setInterval(() => { devices.probeAll().catch((e) => console.warn("[devices] 사양 수집 실패:", e.message)); }, devicesMod.PROBE_INTERVAL_MS).unref?.();
 // 실시간 지표(CPU · 메모리 · 디스크 · GPU · 프로세스)는 1분(작업 중이면 15초)마다, 최근 24시간 보관

@@ -740,6 +740,8 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | POST | `/api/devices/:id/setup` | body `{project?}` — 그 프로젝트(없으면 모든 활성 프로젝트) 설치를 차례로 시작 |
 | GET | `/api/devices/:id/setup/:project/log` | 설치 로그(text) — LLM 전사 · device-shell 명령과 출력 포함 |
 | POST | `/api/devices/:id/exec` | body `{cmd, timeoutSec?}` — 기기 플랫폼 셸에서 명령 실행, 평문 스트림 `@@exit <코드>` 로 끝. **루프백 전용**(`bin/device-shell` 이 부름) |
+| POST | `/api/devices/release` | body `{key}` — 그 카드의 기기 예약 해제(`run-jira-agent.sh` 종료 시) |
+| GET | `/api/devices/reservations` | 지금 잡혀 있는 기기 예약 `[{key, deviceId, at}]` |
 | POST | `/api/devices/pick` | body `{project, key}` — 카드 라벨(`worker-*`) · plan 출력의 `REQUIRES:` · 프로젝트 `deviceRequires` 로 조건을 모으고, 정책(`devicePolicy`)과 기기 상태(연결 · 바쁨 · 동시 실행)로 기기를 고른다. 응답 `{device, requires, sources, local, unmet, reason}` |
 | GET | `/api/devices/jobs?device=&limit=50` | 원격 실행 기록(최근순, 최대 200건 보관) |
 | POST | `/api/devices/:id/jobs/:jobId/stop` | 실행 중인 원격 작업의 프로세스 그룹을 멈춘다(TERM → 3초 뒤 KILL) |
@@ -1137,6 +1139,7 @@ claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사�
   - **정책(프로젝트 설정 「실행 장비 사용」):** 카드 조건이 있을 때만(기본) · 맞는 기기가 있으면 늘 · 쓰지 않음.
   - **고르는 순서:** 조건을 모두 갖춘 켜진 기기 중 연결됨 · 바쁘지 않음 · 동시 실행 여유가 있는 것 → 조건에 없는 특수 능력(GPU · Windows · 사람이 붙인 라벨)이 적은 일반 기기 → 지금 원격 작업이 적은 기기.
   - **기기가 정해지면:** 에이전트 환경에 `AW_DEVICE` · `AW_KEY` · `AW_PHASE` 와 `bin/` 이 PATH 로 들어가고, 지시문에 「빌드 · 테스트는 `remote-run -- '<명령>'` 으로 그 기기에서, git · gh · Jira 는 이 맥에서, 기기 연결 실패면 이 맥에서 같은 검증 후 PR 본문에 기재, PR 검증 절에 `실행 장비: <이름>` 과 명령 · 결과」가 붙습니다. 실행 로그에 `>> [KEY] 실행 장비: <이름> — <사유>` 가 남습니다.
+  - **배정 예약:** 배정이 기기를 고르면 그 카드 키로 기기를 예약합니다(서버 메모리, TTL 3시간). 다음 카드를 배정할 때는 그 기기의 원격 실행 수 + 다른 카드 예약 수로 동시 실행 여유(`maxJobs`)를 봐서, 동시에 시작한 카드들이 같은 기기를 받지 않습니다. `run-jira-agent.sh` 가 끝날 때(EXIT trap) `POST /api/devices/release` 로 풉니다. 서버가 재시작되면 예약은 비워집니다. 기기가 모두 차 있으면 그 카드는 메인 디바이스에서 빌드 · 테스트합니다.
   - **기기 OS 별 지시:** 지시문의 명령 문법 안내는 배정된 기기 OS 를 따릅니다. Windows 는 「PowerShell 5.1 — `&&` 없음, 단계마다 `if ($LASTEXITCODE) { exit $LASTEXITCODE }` 로 끊기, `.sh` · make 대신 그 레포의 Windows 방식, tar 동기화라 지운 파일은 기기에 남음」, macOS · Linux 는 「bash -lc, `&&` 사용 가능, 도구 경로는 기기 `env.sh` 가 잡음」이 붙습니다. LLM 기기 셋업 프롬프트도 플랫폼에 맞는 셸(PowerShell / sh)과 설치 도구(scoop · winget / brew / apt · 사용자 폴더)를 안내합니다.
   - **조건은 있는데 맞는 기기가 없으면:** 멈추지 않습니다. 이 맥에서 할 수 있는 검증을 끝까지 하고, 그 환경에서만 확인할 수 있는 항목을 PR 본문에 「실행 환경 미검증(<조건>)」 목록으로 남기게 합니다.
 - **레포별 도구 분석(LLM):** 프로젝트 설정에서 레포를 추가하거나 주소 · 브랜치를 바꿔 저장하면, 서버가 그 레포를 GitHub API 로 읽어(파일 트리 + `go.mod` · `.nvmrc` · `package.json` · `pom.xml` · `build.gradle` · `pyproject.toml` · `.python-version` · CI 워크플로 · Dockerfile · README 등) 프로젝트 엔진(LLM)에 넘기고, 빌드 · 단위 테스트 · E2E 에 필요한 도구와 버전을 JSON 으로 받아 프로젝트의 `toolchains.<레포>` 에 저장합니다(`project-toolchains.js` · `toolchain.js`). 도구 이름은 고정 목록(node · pnpm · yarn · playwright · go · java · maven · gradle · android-sdk · python · uv · docker · docker-compose · xcode · cocoapods · rust · dotnet)만 받습니다. LLM 이 실패하면 규칙 기반 감지 결과를 쓰고 사유를 남깁니다. 한 번에 한 레포씩 돌고, 클론은 하지 않습니다. 설정 화면 Git Repositories 아래 「레포별 도구」에서 결과 · 근거(마우스 올림) · 방식(LLM/규칙)을 보고, **[다시 분석]** · **[전체 다시 분석]** 과 수동 칸(`docker, python@3.12` 더하기 · `-playwright` 빼기)으로 고칩니다. 화면이 저장할 때 보낸 `toolchains` 는 무시합니다(서버가 관리).
@@ -1223,6 +1226,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ toolchain.js             # 레포 도구 감지(규칙) · LLM 분석 프롬프트/해석 · macOS 설치 스크립트 생성
    ├─ project-toolchains.js    # 프로젝트 레포별 도구 분석 대기열 · toolchains 저장 · 합계
    ├─ device-setup.js          # 실행 장비 프로젝트별 설치(ssh) · 기록 · /api/devices/:id/setup
+   ├─ device-reservations.js   # 카드 → 실행 장비 예약(TTL) — 배정 때 잡고 실행이 끝나면 풂
    ├─ device-match.js          # 카드 조건(라벨 · REQUIRES: · 프로젝트 기본값) ↔ 기기 능력 맞추기 · /api/devices/pick 판단
    ├─ device-pick-lines.js     # /api/devices/pick 응답을 run-jira-agent.sh 가 읽는 줄 형식으로
    ├─ device-jobs.js           # 원격 실행: 작업 폴더 동기화(rsync) · SSH 실행 · 작업 기록 · 중지 · /api/devices/:id/run
