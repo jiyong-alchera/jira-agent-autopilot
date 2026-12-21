@@ -562,11 +562,22 @@ if [[ "${PHASE}" != "plan" && -n "${DASHBOARD_URL:-}" ]] && command -v curl >/de
     export AW_DEVICE="${_dev_id}" AW_KEY="${ISSUE_KEY}" AW_PHASE AW_DASHBOARD_URL="${DASHBOARD_URL}"
     export PATH="${SELF_DIR}/bin:${PATH}"
     echo ">> [${ISSUE_KEY}] 실행 장비: ${_dev_name} (${_dev_os}) — ${_dev_reason}"
+    # 기기 OS 에 맞는 명령 문법 — Windows 는 PowerShell 5.1(&& 없음, 마지막 명령의 종료 코드만 돌아옴)
+    case "${_dev_os}" in
+      windows) _dev_shell="
+  - 이 기기는 Windows 입니다. remote-run 명령은 Windows PowerShell 5.1 로 돕니다: '&&' · '||' 가 없고, ';' 로 이으면 마지막 명령의 종료 코드만 돌아옵니다. 단계마다 실패를 끊으세요 — 예: remote-run -- 'npm ci; if (\$LASTEXITCODE) { exit \$LASTEXITCODE }; npm test'. 경로는 '\\' 또는 '/', 환경 변수는 \$env:NAME='값'. .sh 스크립트 · make 는 기기에 bash/make 가 없으면 돌지 않으니 그 레포의 Windows 방식(npm 스크립트 · .ps1 · .cmd · gradlew.bat · mvn)을 쓰세요.
+  - Windows 동기화는 tar 라 메인 디바이스에서 지운 파일이 기기에 남습니다. 파일을 지우거나 옮겼다면 명령 앞에서 지우세요(예: Remove-Item -Recurse -Force <경로> -ErrorAction SilentlyContinue).
+  - 줄바꿈(CRLF) · 경로 구분자 · 대소문자 무시 파일 시스템 차이로 생기는 실패는 이 기기에서만 재현될 수 있습니다 — Windows 관련 카드면 바로 그 확인이 목적입니다." ;;
+      linux) _dev_shell="
+  - 이 기기는 Linux 입니다. 명령은 bash -lc 로 돌고(&& 사용 가능), 도구 경로 · JAVA_HOME 등은 기기의 ~/autopilot-worker/tools/env.sh 가 미리 잡아 둡니다." ;;
+      *) _dev_shell="
+  - 이 기기는 macOS 입니다. 명령은 bash -lc 로 돌고(&& 사용 가능), 도구 경로 · JAVA_HOME 등은 기기의 ~/autopilot-worker/tools/env.sh 가 미리 잡아 둡니다." ;;
+    esac
     DEVICE_INSTR="
 
 [실행 장비 — 빌드 · 테스트는 '${_dev_name}' 에서] 이 카드의 빌드 · 테스트 · 실행 검증은 사내 기기 '${_dev_name}'(${_dev_os} · ${_dev_caps})에서 돌립니다(${_dev_reason}).
   - 각 repo 폴더에서 remote-run -- '<명령>' 형태로 실행하세요. remote-run 은 그 폴더를 기기 ~/autopilot-worker/<repo>/${ISSUE_KEY}/ 로 동기화(.git · node_modules · 빌드 결과 제외)한 뒤 기기에서 명령을 돌리고, 출력과 기기 쪽 종료 코드를 그대로 돌려줍니다. 기기 · 카드 키는 이미 환경 변수로 지정되어 있습니다.
-  - 의존성 설치도 같은 명령 안에서 기기에서 하세요(예: remote-run -- 'npm ci && npm test', remote-run -- 'go test ./...'). 코드를 고친 뒤 다시 검증할 때도 remote-run 을 다시 부르면 바뀐 파일만 동기화됩니다.
+  - 의존성 설치도 같은 명령 안에서 기기에서 하세요(예: remote-run -- '<설치>; <테스트>' — 아래 OS 문법을 따르세요). 코드를 고친 뒤 다시 검증할 때도 remote-run 을 다시 부르면 바뀐 파일만 동기화됩니다.${_dev_shell}
   - remote-run 도 포그라운드로, Bash timeout 을 넉넉히(최대 600000ms) 주고 끝날 때까지 기다리세요. 기기 쪽 제한 시간은 기본 30분(--timeout <초> 로 조정)입니다.
   - 기기에 연결할 수 없거나 동기화가 실패하면(종료 코드 2 · 98) 메인 디바이스에서 같은 검증을 돌리고, 그 사실을 PR 본문 검증 절에 적으세요.
   - git(커밋 · push · rebase) · gh · Jira 작업은 메인 디바이스(로컬)에서 합니다. 기기에서 git 명령을 돌리지 마세요.
