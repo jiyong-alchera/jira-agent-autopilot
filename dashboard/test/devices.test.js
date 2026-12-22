@@ -203,3 +203,8 @@ test("buildLoad: 기기 ps 를 이 맥 부하 패널 모양으로", () => {
   assert.strictEqual(ld.other.cpu, 85, "기타 CPU = 전체 20% × 8코어 - 오토파일럿 75");
   assert.strictEqual(D.buildLoad(text, { ...m, cpu: null }).other.cpu, 3, "전체 사용률이 없으면 프로세스 합(수집 셸과 그 자식은 뺌)");
 });
+
+test("normalizeInput: 배정 제외 프로젝트는 쉼표·공백으로 받아 중복 없이", () => {
+  const { device } = D.normalizeInput({ host: "192.168.2.10", user: "dev", excludeProjects: "ekyb, aml-lite ekyb" });
+  assert.deepStrictEqual(device.excludeProjects, ["ekyb", "aml-lite"]);
+});

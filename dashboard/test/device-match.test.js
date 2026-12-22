@@ -74,3 +74,13 @@ test("parseRequires: none 뒤 설명 · 굵게 표시 · 괄호 설명은 조건
   assert.deepStrictEqual(M.parseRequires("REQUIRES: os=windows (Electron 설치본 확인)"), ["os=windows"]);
   assert.deepStrictEqual(M.parseRequires("REQUIRES: nonexistent-tool"), ["nonexistent-tool"]);
 });
+
+test("pickDevice: 기기의 배정 제외 프로젝트면 건너뛰고 다음 기기를 고른다", () => {
+  const base = { enabled: true, hostKeys: [{}], status: "online", capabilities: ["os=mac"], maxJobs: 1 };
+  const devs = [{ ...base, id: "w", name: "win", excludeProjects: ["ekyb"] }, { ...base, id: "m", name: "mac" }];
+  assert.strictEqual(M.pickDevice(devs, { policy: "prefer", projectId: "ekyb" }).device.id, "m");
+  assert.strictEqual(M.pickDevice(devs, { policy: "prefer", projectId: "aml-lite" }).device.id, "w");
+  const only = M.pickDevice([devs[0]], { policy: "prefer", projectId: "ekyb" });
+  assert.strictEqual(only.device, null);
+  assert.match(only.reason, /ekyb 배정 제외/);
+});

@@ -59,6 +59,10 @@ function normalizeInput(body, prev = {}) {
   if (body.agentMode !== undefined) d.agentMode = !!body.agentMode;
   if (body.acceptPolicy !== undefined) d.acceptPolicy = ACCEPT.normalizePolicy(body.acceptPolicy || {}, prev.acceptPolicy || ACCEPT.DEFAULT_POLICY);
   if (body.maxJobs !== undefined) d.maxJobs = Math.max(1, Math.min(8, parseInt(body.maxJobs, 10) || 1));
+  if (body.excludeProjects !== undefined) {
+    const arr = Array.isArray(body.excludeProjects) ? body.excludeProjects : String(body.excludeProjects || "").split(/[\s,]+/);
+    d.excludeProjects = [...new Set(arr.map((x) => String(x).trim()).filter(Boolean))];
+  }
   d.port = d.port || 22;
   d.workDir = d.workDir || DEFAULT_WORKDIR;
   d.labels = d.labels || [];
@@ -349,7 +353,7 @@ function createDevices({ stateDir, exec = run, now = () => Date.now(), userKnown
     const d = find(id);
     if (!d) throw err(404, "기기를 찾을 수 없습니다");
     const allowed = {};
-    for (const k of ["name", "labels", "enabled", "workDir", "maxJobs", "agentMode", "acceptPolicy"]) if (body[k] !== undefined) allowed[k] = body[k];
+    for (const k of ["name", "labels", "enabled", "workDir", "maxJobs", "agentMode", "acceptPolicy", "excludeProjects"]) if (body[k] !== undefined) allowed[k] = body[k];
     const { device, errors } = normalizeInput(allowed, d);
     if (errors.length) throw err(400, errors.join(" · "));
     Object.assign(d, device); save();

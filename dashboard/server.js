@@ -2694,7 +2694,7 @@ async function pickForCard({ cfg, cred, key, excludeOs = [] }) {
   const declined = {};
   let pick;
   for (let i = 0; i < 6; i++) {
-    pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, needs, local: need.local, policy: cfg.devicePolicy || "required", excludeOs: ex, declined,
+    pick = deviceMatch.pickDevice(devices.list(), { requires: need.requires, needs, local: need.local, policy: cfg.devicePolicy || "required", excludeOs: ex, declined, projectId: cfg.id,
       active: (id) => deviceJobs.active(id).filter((j) => j.key !== key).length + deviceReservations.countOn(id, key) });
     if (!pick.device) break;
     const dec = await devices.acceptCheck(pick.device.id);

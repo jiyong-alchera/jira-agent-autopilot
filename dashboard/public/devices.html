@@ -257,6 +257,7 @@
         ${n("CPU ≤%", "cpu")} ${n("메모리 ≤%", "mem")} ${n("디스크 ≤%", "disk")} ${n("최근 입력 없음(분)", "idleMin")}
         <label class="hint"><input class="pol" data-k="rejectOnBattery" type="checkbox" ${p.rejectOnBattery ? "checked" : ""}> 배터리면 거절</label>
         <label class="hint">받는 시간대 <input class="pol" data-k="hours" type="text" value="${esc(p.hours)}" placeholder="예: 19-8 (비우면 항상)" style="width:130px"></label>
+        <label class="hint">배정 제외 프로젝트 <input class="pol" data-k="excludeProjects" type="text" value="${esc((d.excludeProjects || []).join(", "))}" placeholder="예: ekyb" style="width:120px"></label>
         <label class="hint">동시 작업 <input class="pol" data-k="maxJobs" type="number" min="1" max="8" value="${esc(d.maxJobs || 1)}" style="width:48px"></label>
         <button data-act="polsave">저장</button> <button data-act="polcheck">지금 판단해 보기</button>
       </div></div>`;
@@ -319,12 +320,12 @@
       if (act === "stopjob") { msg("기기 작업을 멈추는 중…"); await api("POST", `/api/devices/${id}/jobs/${b.dataset.job}/stop`); msg("멈췄습니다."); }
       if (act === "toggle") await api("PATCH", `/api/devices/${id}`, { enabled: !d.enabled });
       if (act === "polsave" || act === "polcheck") {
-        const card = b.closest(".card"); const pol = {}; let maxJobs;
+        const card = b.closest(".card"); const pol = {}; let maxJobs, excludeProjects;
         card.querySelectorAll(".pol").forEach((el) => {
           const k = el.dataset.k, v = el.type === "checkbox" ? el.checked : el.value;
-          if (k === "maxJobs") maxJobs = v; else pol[k] = el.type === "number" ? Number(v) : v;
+          if (k === "maxJobs") maxJobs = v; else if (k === "excludeProjects") excludeProjects = v; else pol[k] = el.type === "number" ? Number(v) : v;
         });
-        if (act === "polsave") { await api("PATCH", `/api/devices/${id}`, { acceptPolicy: pol, maxJobs }); msg("수락 정책을 저장했습니다. 다음 배정부터 적용됩니다."); }
+        if (act === "polsave") { await api("PATCH", `/api/devices/${id}`, { acceptPolicy: pol, maxJobs, excludeProjects }); msg("수락 정책을 저장했습니다. 다음 배정부터 적용됩니다."); }
         else { msg("기기에게 묻는 중…"); const r = await api("POST", `/api/devices/${id}/accept-check`); msg(r.accept ? `받음${r.reason ? " — " + r.reason : ""}` : `거절 — ${r.reason}`, !r.accept); }
       }
       if (act === "agentmode") { await api("PATCH", `/api/devices/${id}`, { agentMode: !d.agentMode }); msg(d.agentMode ? "에이전트 실행을 껐습니다." : "에이전트 실행을 켰습니다. 준비가 끝나야 카드가 이 기기에서 돕니다."); }
