@@ -103,7 +103,8 @@ function prepareScript({ settingsJson, globalMd, token }) {
       "step smoke",
       `$env:CLAUDE_CODE_OAUTH_TOKEN=${psq(token)}`,
       `if(Test-Path ${psq(GIT_BASH)}){ $env:CLAUDE_CODE_GIT_BASH_PATH=${psq(GIT_BASH)} }`,
-      "claude -p '한 단어로만 답하세요: OK' 2>&1 | Select-Object -Last 3",
+      // 빈 입력을 넘기지 않으면 SSH 표준 입력을 기다리며 멈춘다.
+      "'' | claude -p '한 단어로만 답하세요: OK' 2>&1 | Select-Object -Last 3",
     ] : []),
     "$global:LASTEXITCODE=0",
     "",

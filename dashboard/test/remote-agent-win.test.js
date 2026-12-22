@@ -51,6 +51,7 @@ test("prepareScript: claude · gh 설치, 설정 복사, 토큰이 있을 때만
   assert.ok(!/step smoke/.test(a));
   const b = W.prepareScript({ settingsJson: "{}", globalMd: "# g", token: "tok" });
   assert.match(b, /step smoke/);
+  assert.match(b, /'' \| claude -p/);
   assert.match(b, /CLAUDE\.md/);
 });
 

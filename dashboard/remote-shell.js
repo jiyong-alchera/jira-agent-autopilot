@@ -40,7 +40,9 @@ async function detectPlatform(exec, sshArgs) {
 
 // 사양 수집(PowerShell). 출력 형식은 sh 판(PROBE_SCRIPT)과 같은 key=value.
 const WIN_TOOLS = ["node", "npm", "corepack", "pnpm", "git", "gh", "go", "java", "mvn", "python", "uv", "docker", "dotnet", "cargo", "claude", "winget", "scoop", "choco", "nvidia-smi"];
+// sshd 는 서비스가 뜰 때의 Path 를 물려주므로, 그 뒤 설치한 도구(winget 등)는 레지스트리에서 다시 읽어야 보인다.
 const WIN_PATH = [
+  "$env:Path=(@($env:Path,[Environment]::GetEnvironmentVariable('Path','Machine'),[Environment]::GetEnvironmentVariable('Path','User')) -join ';')",
   "$tb=Join-Path $HOME 'autopilot-worker\\tools'",
   "$env:Path=\"$tb\\bin;$HOME\\scoop\\shims;$HOME\\.local\\bin;$env:Path\"",
   "if(Test-Path \"$tb\\env.ps1\"){ . \"$tb\\env.ps1\" }",
