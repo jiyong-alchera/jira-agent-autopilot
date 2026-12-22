@@ -117,7 +117,8 @@ function groupRemoteJobs(procs) {
     const r = roots.size ? rootOf(p.pid) : null;
     if (r == null) { rest.push(p); continue; }
     const meta = roots.get(r);
-    if (!groups.has(r)) groups.set(r, { id: `card:${meta.key}`, kind: "card", key: meta.key, project: meta.project, jobId: meta.jobId, phases: [], cpu: 0, rss: 0, count: 0,
+    const agent = meta.project === "agent";
+    if (!groups.has(r)) groups.set(r, { id: `card:${meta.key}`, kind: "card", key: meta.key, project: agent ? "" : meta.project, agent, jobId: meta.jobId, phases: agent ? ["agent"] : [], cpu: 0, rss: 0, count: 0,
       elapsedSec: monitorLib.etimeSec(meta.etime), orphanCount: 0, orphanRss: 0, runnerAlive: true, orphanOnly: false, orphans: [], procs: [] });
     const g = groups.get(r);
     g.cpu += p.cpu; g.rss += p.rss; g.count++;

@@ -201,3 +201,19 @@ test("syncExcludes: 실제 git 저장소에서 추적 중인 build 폴더는 빠
   assert.ok(files.includes("frontend/design/build/build.mjs") && files.includes("electron/build/installer.nsh"));
   assert.ok(!files.includes("target/app.jar"));
 });
+
+test("groupRemoteJobs: 기기에서 도는 에이전트(aw-job:agent/…)는 에이전트 묶음으로 표시한다", () => {
+  const ps = [
+    "  PID  PPID  %CPU   RSS     ELAPSED COMMAND",
+    "  100     1   5.0  2048       02:00 claude aw-job:agent/AML-859/j-abc123 -p --output-format stream-json",
+    "  101   100  80.0  4096       00:30 /opt/homebrew/bin/java -Xmx3g -jar x.jar",
+    "  200     1   1.0  1024       10:00 /usr/sbin/other",
+  ].join("\n");
+  const { jobs, rest } = J.groupRemoteJobs(monitorLib.parsePs(ps));
+  assert.strictEqual(jobs.length, 1);
+  assert.strictEqual(jobs[0].key, "AML-859");
+  assert.strictEqual(jobs[0].agent, true);
+  assert.deepStrictEqual(jobs[0].phases, ["agent"]);
+  assert.strictEqual(jobs[0].count, 2);
+  assert.strictEqual(rest.length, 1);
+});

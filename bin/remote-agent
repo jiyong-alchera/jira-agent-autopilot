@@ -114,7 +114,8 @@ async function main() {
     `mkdir -p ${shq(rbase)} && cd ${shq(rbase)} || exit ${PRE_FAIL}`,
     `cat > ../.prompt <<'${mark}'`, remotePrompt.replace(/\n?$/, "\n") + mark,
     `echo $$ > ../.aw-agent.pid`,
-    `exec /bin/bash -c 'exec claude "$@" < ../.prompt' aw-job:agent/${o.key}/${jobId} ${[...o.args, ...extra].map(shq).join(" ")}`,
+    // exec -a: claude 의 ps 표시에 aw-job 태그를 남겨 대시보드가 이 기기의 에이전트 작업으로 묶게 한다.
+    `exec /bin/bash -c 'exec -a "claude $0" claude "$@" < ../.prompt' aw-job:agent/${o.key}/${jobId} ${[...o.args, ...extra].map(shq).join(" ")}`,
     "",
   ].join("\n");
 
