@@ -735,6 +735,7 @@ async function ciFixLoop(task, pr, max) {
   const tag = `${pr.owner}#${pr.number}`;
   let pendingReview = false;   // CI 수정 커밋이 쌓여 재리뷰가 필요한 상태
   let last = null;
+  let fixedSig = "";           // 직전 수정 회차가 본 실패 지문
   for (let i = 1; i <= max; i++) {
     if (stopRequested()) return { ok: false, stop: true };
     const c = await waitCi(pr.owner, pr.number);
@@ -769,6 +770,14 @@ async function ciFixLoop(task, pr, max) {
 
     if (c.state === "fail") {
       const names = c.failed.map((f) => f.name).join(", ");
+      // 수정 회차가 끝났는데 같은 커밋의 같은 실패 작업이 그대로면 커밋도 재실행도 없었던 것이다(재실행이 '이미 실행 중'으로
+      // 거절된 경우 등). 회차를 더 쓰면 1분 간격으로 한도만 소진한다(AML-838 #761: 러너 PC 의 QA 설치본 탓 windows-native 실패로
+      // 5회를 두 번 4분 만에 소진) → 코드 밖 문제로 보고 사람 확인으로 멈춘다.
+      const sig = lib.ciFailSig(c);
+      if (fixedSig && sig === fixedSig) {
+        return { ok: false, reason: `${tag} 수정 회차 뒤에도 같은 CI 실패(${names})가 그대로입니다 — 새 커밋도 재실행도 없어 러너 · 인프라 문제일 수 있습니다. 실패 작업 로그(러너 상태 · 사전 점검 오류)를 확인한 뒤 [이어서 진행] 하세요.` };
+      }
+      fixedSig = sig;
       log(`${task.key} ${tag} CI 실패(${names}) → 수정 ${i}/${max} 회차`);
       await slack(`🧪 [${EPIC_KEY}] ${task.key} — CI 실패 수정 ${i}/${max} 회차 · ${tag} · 실패: ${names}`);
       const e = await taskEnv(task.key);

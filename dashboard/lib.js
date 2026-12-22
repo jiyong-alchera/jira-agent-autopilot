@@ -1118,6 +1118,12 @@ function runIdOfCheckUrl(url) {
   const m = String(url || "").match(/\/actions\/runs\/(\d+)/);
   return m ? m[1] : "";
 }
+// CI 실패의 지문 — 같은 커밋 · 같은 실패 작업(체크 URL 의 job id)이면 같다. 재실행이 걸리면 job id 가 바뀌고,
+// 수정 커밋이 올라가면 sha 가 바뀐다. 한 회차가 끝났는데 지문이 그대로면 아무것도 바뀌지 않은 것이다.
+function ciFailSig(c) {
+  if (!c || c.state !== "fail") return "";
+  return `${c.sha || ""}|${(c.failed || []).map((f) => String(f.url || f.name || "")).sort().join(",")}`;
+}
 // history: 최근 완료 실행(최신 먼저) [{ branch, jobs: { <작업 이름>: <conclusion> } }]. 이 PR 브랜치 것은 빼고 넘긴다.
 // 이름별로 그 작업이 있는 실행을 브랜치마다 최신 하나만 본다.
 //   base 브랜치의 최신 결과가 실패면 원래부터 깨진 것
@@ -1675,7 +1681,7 @@ module.exports = {
   REVIEW_SUPERSEDED_CI, REVIEW_SUPERSEDED_CONFLICT, REVIEW_SUPERSEDED_STALE, supersededBody,
   parseParkMarker, parkFromOutput, parkOnFollowups, mergeHoldFor, MERGE_HOLD_MAX_MIN, clampParkHumanMin, clampParkMax, PARK_MAX_DEFAULT,
   parseAgentRequests, FOLLOWUP_MAX_PER_CARD, epicDigest,
-  runIdOfCheckUrl, preexistingFailures, ciWithBaseline,
+  runIdOfCheckUrl, ciFailSig, preexistingFailures, ciWithBaseline,
   approvalOf, approvalNeedsCommitTime, isTransientGhError,
   EPIC_RETRY_MAX_DEFAULT, EPIC_RETRY_MAX_LIMIT, EPIC_RETRY_BACKOFF_MIN, clampRetryMax,
   parseUsageLimitReset, classifyPause, planRetry,

@@ -1379,3 +1379,12 @@ test("blockerLinkBody / shouldLinkBlocker: 대기 사유의 선행 카드를 'is
   assert.strictEqual(lib.shouldLinkBlocker("EKYB-1817", "선행", []), false);
   assert.strictEqual(lib.shouldLinkBlocker("EKYB-1817", "", []), false);
 });
+
+test("ciFailSig: 같은 커밋 · 같은 실패 작업이면 같고, 재실행(job id)이나 새 커밋이면 달라진다", () => {
+  const f = (sha, url) => ({ state: "fail", sha, failed: [{ name: "windows-native", url }] });
+  const a = f("6f69", "https://github.com/o/r/actions/runs/1/job/10");
+  assert.equal(lib.ciFailSig(a), lib.ciFailSig(f("6f69", "https://github.com/o/r/actions/runs/1/job/10")));
+  assert.notEqual(lib.ciFailSig(a), lib.ciFailSig(f("6f69", "https://github.com/o/r/actions/runs/1/job/11")));
+  assert.notEqual(lib.ciFailSig(a), lib.ciFailSig(f("7a00", "https://github.com/o/r/actions/runs/1/job/10")));
+  assert.equal(lib.ciFailSig({ state: "pass" }), "");
+});
