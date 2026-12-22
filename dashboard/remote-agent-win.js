@@ -79,6 +79,19 @@ function runScript({ rel, env, prompt, args, key, jobId }) {
   ].join("\n");
 }
 
+// 시작 감시 — spawnedAt(ms) 무렵 뜬 부트스트랩 powershell 중 자식이 없는 것(스크립트를 아직 못 받은 셸)과 그 cmd 를 끝낸다.
+// 실행기까지 간 작업은 .aw-agent.ps1 자식이 있으므로 건드리지 않는다.
+function stalledBootKillScript(spawnedAt) {
+  return [
+    `$t=[DateTimeOffset]::FromUnixTimeMilliseconds(${Number(spawnedAt)}).LocalDateTime`,
+    "$all=@(Get-CimInstance Win32_Process)",
+    `$hit=@($all | Where-Object { $_.Name -eq 'powershell.exe' -and $_.ProcessId -ne $PID -and $_.CommandLine -like ${psq(`*${RS.PS_MARK}*`)} -and $_.CreationDate -ge $t.AddSeconds(-5) -and $_.CreationDate -le $t.AddSeconds(20) })`,
+    "foreach($h in $hit){ if(-not ($all | Where-Object { $_.ParentProcessId -eq $h.ProcessId -and $_.Name -ne 'conhost.exe' })){ Stop-Process -Id $h.ProcessId -Force -ErrorAction SilentlyContinue; $c=$all | Where-Object { $_.ProcessId -eq $h.ParentProcessId -and $_.Name -eq 'cmd.exe' }; if($c){ Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue } } }",
+    "$global:LASTEXITCODE=0",
+    "",
+  ].join("\n");
+}
+
 function stopScript(key) { return RS.winStopScript({ project: "agent", key }); }
 
 // 에이전트 준비(설치 · 설정 · 시험 실행). 메인 Claude 설정 중 권한 · 자동 모드만 옮긴다.
@@ -111,4 +124,4 @@ function prepareScript({ settingsJson, globalMd, token }) {
   ].join("\n");
 }
 
-module.exports = { agentRel, cleanScript, listScript, listFile, tarOutCommand, runScript, runnerPs1, nativeArg, stopScript, prepareScript, GIT_BASH };
+module.exports = { agentRel, cleanScript, listScript, listFile, tarOutCommand, runScript, runnerPs1, nativeArg, stopScript, stalledBootKillScript, prepareScript, GIT_BASH };

@@ -1516,6 +1516,19 @@ approve 가 리뷰 없이 바로 멈췄다(AML-12). 이미 승인된 PR 은 다�
 평소 흐름(build·ci 직후의 approve)은 이미 리뷰 루프를 거쳤으므로 다시 돌리지 않는다. 카드 생성처럼 자동 모드가 막는 외부 쓰기가
 원인이면 `~/.claude/settings.json` 의 `permissions.allow` 에 해당 MCP 도구(예: `mcp__claude_ai_Atlassian_MCP__createJiraIssue`)를 먼저 추가한다.
 
+### 11.x 윈도우 기기에서 에이전트가 출력 없이 멈춘다(remote-agent 시작 감시)
+
+증상: 윈도우노트북에서 도는 카드가 `기기에서 claude 실행` · `인증 전달` 두 줄 뒤로 아무 출력이 없다. 기기에는 그 시각에 뜬
+부트스트랩 powershell(`-EncodedCommand JABFAHIAcgBvAHIAQQBjAHQA…`)과 cmd 만 있고, 그 아래 실행기(`aw-job:` 태그)나 claude 가 없으며
+CPU 도 쓰지 않는다. `.prompt` 도 쓰이지 않는다(AML-872 · 2026-12-22 17:09, AML-838 · 18:36 — 각 1시간 · 20분).
+
+원인(추정): 부트스트랩이 `[Console]::In.ReadToEnd()` 로 표준입력 스크립트의 끝(EOF)을 기다리는데, Windows OpenSSH 를 거치며 끝이
+전달되지 않아 영영 기다린다. 같은 모양의 고아 셸이 짧은 조회(`ps()`)에서도 남는다.
+
+해결: `bin/remote-agent` 의 Windows 실행은 시작 후 `AW_REMOTE_START_SEC`(기본 240초) 안에 출력이 한 줄도 없으면 시작 실패로 본다.
+그 무렵 뜬 부트스트랩 powershell 중 자식이 없는 것과 부모 cmd 를 끝내고(`remote-agent-win.stalledBootKillScript`) 종료 코드 98 로
+끝내, `run-jira-agent.sh` 가 같은 카드를 메인 디바이스에서 이어 돌린다. 실행기까지 간 작업은 자식이 있어 건드리지 않는다.
+
 ---
 
 ## 12. 알려진 한계와 향후 개선

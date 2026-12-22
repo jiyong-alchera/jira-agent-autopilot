@@ -236,8 +236,23 @@ async function runWindows({ o, d, token, auth, ssh, prompt }) {
   let stopping = false;
   const stopRemote = () => { if (stopping) return; stopping = true; ps(W.stopScript(o.key), 30000); };
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => { stopRemote(); child.kill("SIGTERM"); });
+  // 기기 powershell 이 표준입력 스크립트의 끝을 못 받고 출력 없이 영영 기다리는 일이 있다(AML-872 · AML-838, 2026-12-22).
+  // claude 는 뜨자마자 init 이벤트를 내므로, 그 시간 안에 한 줄도 없으면 시작 실패로 보고 98 로 메인에 넘긴다.
+  const startLimit = Math.max(30, Number(process.env.AW_REMOTE_START_SEC) || 240) * 1000;
+  const spawnedAt = Date.now();
+  let gotOutput = false, stalled = false;
+  child.stdout.once("data", () => { gotOutput = true; });
+  const startTimer = setTimeout(() => {
+    if (gotOutput) return;
+    stalled = true;
+    say(`기기에서 ${startLimit / 1000}초 동안 에이전트가 시작되지 않음(출력 없음) — 기기 셸을 정리하고 메인 디바이스로 넘김`);
+    ps(W.stalledBootKillScript(spawnedAt), 30000);
+    child.kill("SIGTERM");
+  }, startLimit);
   child.stdin.end(script);
   const code = await new Promise((r) => child.on("close", (c) => r(c == null ? 1 : c)));
+  clearTimeout(startTimer);
+  if (stalled) process.exit(PRE_FAIL);
   if (buf) toMain = needsMain(buf) || toMain;
 
   // 결과 되돌리기 — 임시 폴더에 다 받은 뒤에만 rsync 로 반영한다(중간에 끊겨도 메인 폴더를 지우지 않게).
