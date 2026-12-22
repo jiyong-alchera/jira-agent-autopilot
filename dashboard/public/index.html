@@ -1650,12 +1650,12 @@ function EpicRunsOverview({ onOpen, jiraUrlFor }) {
   }, []);
   const deviceBadge = (w) => {
     const r = w.status === "running" && where.res[w.key];
-    if (!r) return <span className="inline-block text-[11px] px-1.5 py-0.5 rounded border border-slate-600 text-slate-400" title="에이전트 · 빌드 · 테스트 모두 메인 디바이스에서">🖥 메인 디바이스</span>;
+    if (!r) return <span className="inline-block text-[11px] leading-4 px-1.5 py-0.5 rounded border border-slate-600 text-slate-400" title="에이전트 · 빌드 · 테스트 모두 메인 디바이스에서">🖥 메인 디바이스</span>;
     const name = where.names[r.deviceId] || r.deviceId;
     // 예전 예약에는 agent 기록이 없다 — 그때는 기기의 에이전트 실행 설정으로 본다.
     return (r.agent !== undefined ? r.agent : (where.agentOn || {})[r.deviceId])
-      ? <span className="inline-block text-[11px] px-1.5 py-0.5 rounded border border-emerald-500/50 bg-emerald-500/10 text-emerald-300" title="에이전트(코드 수정 · 빌드 · 테스트 · PR)까지 이 기기에서">🤖 {name}</span>
-      : <span className="inline-block text-[11px] px-1.5 py-0.5 rounded border border-sky-500/50 bg-sky-500/10 text-sky-300" title="에이전트는 메인 디바이스, 빌드 · 테스트는 이 기기에서(remote-run)">🔧 {name}</span>;
+      ? <span className="inline-block text-[11px] leading-4 px-1.5 py-0.5 rounded border border-emerald-500/50 bg-emerald-500/10 text-emerald-300" title="에이전트(코드 수정 · 빌드 · 테스트 · PR)까지 이 기기에서">🤖 {name}</span>
+      : <span className="inline-block text-[11px] leading-4 px-1.5 py-0.5 rounded border border-sky-500/50 bg-sky-500/10 text-sky-300" title="에이전트는 메인 디바이스, 빌드 · 테스트는 이 기기에서(remote-run)">🔧 {name}</span>;
   };
   // 카드별 PR — 브랜치 · 제목에 그 카드 키가 있는 PR 만(strict). PR 조회는 gh 를 여러 번 부르므로 1분마다.
   const [cardPrs, setCardPrs] = useState({});
@@ -1675,19 +1675,19 @@ function EpicRunsOverview({ onOpen, jiraUrlFor }) {
   }, [workerIds]);
   const prBadges = (project, key) => {
     const prs = cardPrs[`${project}|${key}`];
-    if (!prs) return <span className="text-[11px] text-slate-600">PR …</span>;
-    if (!prs.length) return <span className="text-[11px] text-slate-500">PR 없음</span>;
+    if (!prs) return <span className="text-[11px] leading-4 text-slate-600">PR …</span>;
+    if (!prs.length) return <span className="inline-block text-[11px] leading-4 px-1.5 py-0.5 rounded border border-slate-700 text-slate-500">PR 없음</span>;
     const order = (p) => (p.state === "OPEN" ? 0 : p.state === "MERGED" ? 1 : 2);
     const shown = [...prs].sort((a, b) => order(a) - order(b)).slice(0, 2);
     const ci = { pass: ["✓", "text-emerald-300", "CI 통과"], fail: ["✗", "text-rose-300", "CI 실패"], pending: ["…", "text-amber-300", "CI 도는 중"], none: ["-", "text-slate-500", "CI 없음"] };
     return (
-      <span className="inline-flex items-center gap-1.5 justify-end">
+      <span className="inline-flex items-center gap-1.5">
         {shown.map((p) => {
           const c = ci[p.ci] || ci.none;
           const tip = `${p.repo} #${p.number} ${p.title}\n${p.state === "OPEN" ? `열림 · ${c[2]}${p.ciFailed && p.ciFailed.length ? `(${p.ciFailed.map((x) => x.name).join(", ")})` : ""} · ${p.approved ? "리뷰 승인" : "리뷰 미승인"}${p.mergeable === "CONFLICTING" ? " · base 충돌" : ""}` : p.state === "MERGED" ? "병합됨" : "닫힘"}`;
           return (
             <a key={`${p.owner}#${p.number}`} href={p.url} target="_blank" rel="noreferrer" title={tip} onClick={(e) => e.stopPropagation()}
-              className={`inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border hover:underline ${p.state === "MERGED" ? "border-violet-500/50 text-violet-300" : p.state === "OPEN" ? "border-slate-600 text-slate-200" : "border-slate-700 text-slate-500 line-through"}`}>
+              className={`inline-flex items-center gap-1 text-[11px] leading-4 px-1.5 py-0.5 rounded border hover:underline ${p.state === "MERGED" ? "border-violet-500/50 text-violet-300" : p.state === "OPEN" ? "border-slate-600 text-slate-200" : "border-slate-700 text-slate-500 line-through"}`}>
               #{p.number}
               {p.state === "OPEN" && <span className={c[1]}>CI{c[0]}</span>}
               {p.state === "OPEN" && <span className={p.approved ? "text-emerald-300" : "text-slate-400"}>{p.approved ? "승인" : "미승인"}</span>}
@@ -1756,12 +1756,14 @@ function EpicRunsOverview({ onOpen, jiraUrlFor }) {
                             <td className="py-1.5 w-8">{w.status === "failed" ? "⏸" : w.status === "stopped" ? "⏹" : w.status === "waiting" ? "⏳" : "▶"}</td>
                             <td className="w-28 font-mono text-indigo-400 truncate">{w.key}</td>
                             <td className="pr-3 truncate" title={w.summary}>{w.summary}</td>
-                            <td className="w-56 text-right whitespace-nowrap">{prBadges(r.project, w.key)}</td>
-                            <td className="w-36 text-right whitespace-nowrap truncate">{deviceBadge(w)}</td>
-                            <td className="w-56 text-right whitespace-nowrap">
-                              <span className={`inline-block text-xs px-2 py-0.5 rounded-full border ${w.status === "running" ? "bg-indigo-500/15 text-indigo-200 border-indigo-500/40" : "bg-amber-500/15 text-amber-200 border-amber-500/50"}`}>
-                                {EPIC_STEP_LABEL[w.step] || w.step || "-"}{w.status === "running" && w.stepStartedAt ? ` · ${sinceText(w.stepStartedAt)}째` : ""}
-                              </span>
+                            <td className="w-[30rem] pl-3">
+                              <div className="flex items-center justify-end gap-2 whitespace-nowrap">
+                                {prBadges(r.project, w.key)}
+                                {deviceBadge(w)}
+                                <span className={`inline-block text-[11px] leading-4 px-2 py-0.5 rounded border ${w.status === "running" ? "bg-indigo-500/15 text-indigo-200 border-indigo-500/40" : "bg-amber-500/15 text-amber-200 border-amber-500/50"}`}>
+                                  {EPIC_STEP_LABEL[w.step] || w.step || "-"}{w.status === "running" && w.stepStartedAt ? ` · ${sinceText(w.stepStartedAt)}째` : ""}
+                                </span>
+                              </div>
                             </td>
                           </tr>
                         ))}
