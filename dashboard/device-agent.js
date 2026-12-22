@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const AGENT_OS = ["mac", "linux"];
+const AGENT_OS = ["mac", "linux", "windows"];
 
 function secretsFile(stateDir) { return path.join(stateDir, "agent-secrets.json"); }
 
@@ -28,7 +28,7 @@ function agentReadiness(device, { tokenSet }) {
   const os = ((device.specs && device.specs.os) || "").toLowerCase();
   const missing = [];
   if (!device.agentMode) missing.push("에이전트 실행 꺼짐");
-  if (!AGENT_OS.includes(os)) missing.push(`${os || "OS 모름"} 는 아직 지원 안 함(macOS · Linux)`);
+  if (!AGENT_OS.includes(os)) missing.push(`${os || "OS 모름"} 는 아직 지원 안 함(macOS · Linux · Windows)`);
   if (!caps.has("tool:claude")) missing.push("claude 미설치");
   if (!caps.has("tool:gh")) missing.push("gh 미설치");
   if (!caps.has("tool:git")) missing.push("git 미설치");

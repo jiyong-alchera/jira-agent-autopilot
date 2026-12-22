@@ -10,7 +10,8 @@ test("기기 에이전트 준비 판정: 모드 · OS · claude · gh · git · 
   const r = A.agentReadiness({ ...d, agentMode: false, capabilities: ["tool:git"] }, { tokenSet: false });
   assert.strictEqual(r.ready, false);
   assert.deepStrictEqual(r.missing, ["에이전트 실행 꺼짐", "claude 미설치", "gh 미설치", "기기용 Claude 토큰 미등록"]);
-  assert.match(A.agentReadiness({ ...d, specs: { os: "windows" } }, { tokenSet: true }).missing[0], /windows/);
+  assert.strictEqual(A.agentReadiness({ ...d, specs: { os: "windows" } }, { tokenSet: true }).ready, true);
+  assert.match(A.agentReadiness({ ...d, specs: { os: "freebsd" } }, { tokenSet: true }).missing[0], /freebsd/);
 });
 
 test("토큰 파일은 0600 으로 저장 · 빈 값이면 지움", () => {

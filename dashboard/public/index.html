@@ -1827,7 +1827,7 @@ const gb = (b) => (b == null ? "-" : `${(b / 1073741824).toFixed(1)}GB`);
 const mb = (b) => (b >= 1073741824 ? gb(b) : `${Math.round(b / 1048576)}MB`);
 const coresText = (cpu) => `${(cpu / 100).toFixed(1)}코어`;
 const durText = (s) => (!s ? "-" : s >= 3600 ? `${Math.floor(s / 3600)}시간 ${Math.floor((s % 3600) / 60)}분` : `${Math.floor(s / 60)}분`);
-const PHASE_LABEL = { plan: "plan", build: "build", agent: "에이전트", review: "리뷰·CI", epic: "에픽 러너", sentry: "Sentry 확인", cycle: "사이클" };
+const PHASE_LABEL = { plan: "plan", build: "build", agent: "에이전트(코드 작업)", review: "리뷰·CI", epic: "에픽 러너", sentry: "Sentry 확인", cycle: "사이클" };
 
 function LoadTrend({ history, cores, title = "CPU 사용 30분 추이 (전체 용량 대비)", every = "10초" }) {
   const [hover, setHover] = useState(null);
@@ -1892,7 +1892,9 @@ function LoadMonitor({ flash }) {
   // "local" = 메인 디바이스, 그 밖은 실행 장비 id. 같은 패널을 그 기기 데이터로 그린다.
   const [target, setTarget] = useState("local");
   const [devs, setDevs] = useState([]);
+  const [projNames, setProjNames] = useState({});
   const isLocal = target === "local";
+  useEffect(() => { api.get("/api/projects").then((r) => { if (r && r.projects) setProjNames(Object.fromEntries(r.projects.map((p) => [p.id, p.name || p.id]))); }).catch(() => {}); }, []);
   const dev = devs.find((x) => x.id === target);
   useEffect(() => {
     let on = true;
@@ -1923,7 +1925,21 @@ function LoadMonitor({ flash }) {
   const sys = cur && cur.system;
   const lv = LEVEL_STYLE[(sys && sys.level) || "ok"];
   const cap = sys ? Math.max(1, sys.cores) * 100 : 100;
-  const groups = (cur && cur.groups) || [];
+  // 기기 화면: 배정만 되고 아직 프로세스가 없는 카드도 같은 표에 줄로 넣고, 프로젝트 이름은 예약 기록에서 채운다.
+  const reservedOf = (key) => ((cur && cur.reserved) || []).find((x) => x.key === key);
+  const groups = (() => {
+    const g = ((cur && cur.groups) || []).map((x) => {
+      const rv = !isLocal && reservedOf(x.key);
+      return rv && !x.project ? { ...x, project: projNames[rv.projectId] || rv.projectId || "" } : x;
+    });
+    if (isLocal) return g;
+    const live = new Set(g.map((x) => x.key));
+    const waiting = ((cur && cur.reserved) || []).filter((x) => !live.has(x.key)).map((x) => ({
+      id: `rv:${x.key}`, kind: "card", key: x.key, project: projNames[x.projectId] || x.projectId || "", reservedOnly: true, agent: !!x.agent,
+      phases: [], cpu: 0, rss: 0, count: 0, orphanCount: 0, elapsedSec: x.at ? Math.max(0, Math.round((Date.now() - x.at) / 1000)) : null, top: [],
+    }));
+    return [...g, ...waiting];
+  })();
   const nCards = target === "local" ? groups.filter((g) => g.kind === "card" && g.runnerAlive).length
     : new Set([...groups.map((g) => g.key), ...((cur && cur.reserved) || []).map((x) => x.key)]).size;
   const orphans = groups.filter((g) => g.orphanCount > 0);
@@ -1964,7 +1980,6 @@ function LoadMonitor({ flash }) {
               {lv.icon} {lv.label} — {sys.reasons.join(" · ")}. 동시 실행 수를 줄이거나 무거운 카드를 확인하세요.
             </div>
           )}
-          {!isLocal && <DeviceProjects id={target} flash={flash} />}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <Tile label="시스템 load (1분)" value={<span>{sys.load1.toFixed(1)} <span className="text-sm text-slate-400">/ 코어 {sys.cores}</span></span>}
               sub={`${sys.ratio}×코어 · 5분 ${sys.load5.toFixed(1)} · 15분 ${sys.load15.toFixed(1)}`} />
@@ -1993,25 +2008,16 @@ function LoadMonitor({ flash }) {
               </div>
             </div>
           )}
-          {!isLocal && ((cur && cur.reserved) || []).length > 0 && (
-            <div className="mb-3 text-sm flex flex-wrap items-center gap-2">
-              <span className="text-slate-400">배정된 카드</span>
-              {cur.reserved.map((x) => {
-                const lg = groups.filter((g) => g.key === x.key);
-                const live = lg.length > 0;
-                const agentLive = lg.some((g) => g.agent);
-                return <span key={x.key} className={`px-2 py-0.5 rounded ${live ? "bg-indigo-600/30 text-indigo-100" : "bg-slate-700/70 text-slate-200"}`}
-                  title={`${x.projectId || ""} · 배정 ${new Date(x.at).toLocaleTimeString()}`}>
-                  {x.key} · {agentLive ? "에이전트가 이 기기에서 코드 작업 중" : live ? "빌드·테스트 실행 중" : x.agent ? "배정됨(에이전트를 이 기기에서 실행 — 시작 · 동기화 중)" : "배정됨(에이전트가 메인 디바이스에서 코드 작업 중 — 빌드·테스트 때 이 기기 사용)"}</span>;
-              })}
-            </div>)}
-          {groups.length === 0 ? <p className="text-slate-500 text-sm">{isLocal ? "지금 돌고 있는 오토파일럿 작업이 없습니다." : "이 기기에서 지금 돌고 있는 에이전트 · 빌드 · 테스트가 없습니다."}</p> : (
+          {(
             <table className="w-full text-sm table-fixed">
               <thead><tr className="text-left text-xs text-slate-400 border-b border-slate-700">
                 <th className="py-1 w-32">작업</th><th className="w-24">프로젝트</th><th className="w-28">단계</th>
                 <th className="w-44">CPU</th><th className="w-36">메모리</th><th className="w-16">프로세스</th><th className="w-24">실행 시간</th><th>무거운 프로세스</th>
               </tr></thead>
               <tbody>
+                {groups.length === 0 && (
+                  <tr className="border-b border-slate-800"><td colSpan="8" className="py-2 text-slate-500 text-sm">{isLocal ? "지금 돌고 있는 오토파일럿 작업이 없습니다." : "이 기기에서 지금 돌고 있는 작업이 없습니다."}</td></tr>
+                )}
                 {groups.map((g) => {
                   const cpuPct = Math.min(100, (g.cpu / cap) * 100);
                   const memPct = sys.memTotal ? Math.min(100, (g.rss / sys.memTotal) * 100) : 0;
@@ -2020,7 +2026,8 @@ function LoadMonitor({ flash }) {
                       <td className="py-1.5 font-mono text-indigo-300">{g.key}</td>
                       <td className="text-slate-300 truncate">{g.project}</td>
                       <td className="text-xs text-slate-300">
-                        {g.phases.length ? g.phases.map((p) => PHASE_LABEL[p] || p).join(" · ") : "-"}
+                        {g.reservedOnly ? (g.agent ? "배정됨 (에이전트)" : "배정됨 (빌드·테스트)")
+                          : g.phases.length ? g.phases.map((p) => PHASE_LABEL[p] || p).join(" · ") : (!isLocal && reservedOf(g.key) && !reservedOf(g.key).agent ? "빌드·테스트" : "-")}
                         {g.orphanOnly && <span className="ml-1 text-amber-300">(러너 종료)</span>}
                       </td>
                       <td className="pr-3">
@@ -2036,9 +2043,9 @@ function LoadMonitor({ flash }) {
                         </div>
                       </td>
                       <td className="text-xs text-slate-300">{g.count}{g.orphanCount ? <span className="text-amber-300"> (고아 {g.orphanCount})</span> : ""}</td>
-                      <td className="text-xs text-slate-300">{durText(g.elapsedSec)}</td>
-                      <td className="text-xs text-slate-400 truncate" title={g.top.map((t) => `${t.label}×${t.count} ${coresText(t.cpu)} ${mb(t.rss)}`).join("\n")}>
-                        {g.top.filter((t) => t.cpu > 0 || t.orphan || t.rss > 50 * 1048576).map((t) => `${t.label}${t.count > 1 ? `×${t.count}` : ""} ${coresText(t.cpu)}·${mb(t.rss)}`).join(", ") || "대기 중"}
+                      <td className="text-xs text-slate-300">{g.elapsedSec == null ? "-" : durText(g.elapsedSec)}</td>
+                      <td className="text-xs text-slate-400 truncate" title={(g.top || []).map((t) => `${t.label}×${t.count} ${coresText(t.cpu)} ${mb(t.rss)}`).join("\n")}>
+                        {(g.top || []).filter((t) => t.cpu > 0 || t.orphan || t.rss > 50 * 1048576).map((t) => `${t.label}${t.count > 1 ? `×${t.count}` : ""} ${coresText(t.cpu)}·${mb(t.rss)}`).join(", ") || "대기 중"}
                       </td>
                     </tr>
                   );
@@ -2051,6 +2058,7 @@ function LoadMonitor({ flash }) {
               </tbody>
             </table>
           )}
+          {!isLocal && <DeviceProjects id={target} flash={flash} />}
           <p className="text-xs text-slate-500">CPU 는 코어 단위(1.0코어 = 코어 하나를 꽉 씀)이고 막대는 전체 {sys.cores}코어 대비입니다. 메모리는 RSS 합이라 공유 메모리가 중복으로 셀 수 있고, Docker 컨테이너 안의 부하는 「기타」의 Docker VM 으로 잡힙니다.</p>
         </div>
       )}

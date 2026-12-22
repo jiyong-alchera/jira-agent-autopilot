@@ -2646,13 +2646,15 @@ deviceSetupMod.mountDeviceSetup(app, { setup: deviceSetup });
     if (!localOnly(req, res)) return;
     const d = devices.list().find((x) => x.id === req.params.id);
     if (!d) return res.status(404).json({ ok: false, message: "기기를 찾을 수 없습니다" });
-    if (!deviceAgent.AGENT_OS.includes(((d.specs && d.specs.os) || "").toLowerCase())) return res.status(409).json({ ok: false, message: "에이전트 실행은 macOS · Linux 기기만 지원합니다" });
+    if (!deviceAgent.AGENT_OS.includes(((d.specs && d.specs.os) || "").toLowerCase())) return res.status(409).json({ ok: false, message: "에이전트 실행은 macOS · Linux · Windows 기기만 지원합니다" });
     const home = require("os").homedir();
     let settings = {}; try { settings = JSON.parse(fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf8")); } catch {}
     let globalMd = ""; try { globalMd = fs.readFileSync(path.join(home, ".claude", "CLAUDE.md"), "utf8"); } catch {}
     const eof = `AW_EOF_${Date.now()}`;
     const token = deviceAgent.readSecrets(DEVICES_STATE).claudeToken || "";
-    const cmd = [
+    const cmd = require("./remote-shell").isWindows(d)
+      ? require("./remote-agent-win").prepareScript({ settingsJson: JSON.stringify(deviceAgent.deviceSettings(settings), null, 2), globalMd, token })
+      : [
       'step() { echo "@@step $1"; }',
       'step claude; command -v claude >/dev/null 2>&1 || npm install -g @anthropic-ai/claude-code >/dev/null 2>&1 || brew install --cask claude-code >/dev/null 2>&1; claude --version 2>&1 | head -1',
       'step gh; command -v gh >/dev/null 2>&1 || brew install gh >/dev/null 2>&1; gh --version 2>&1 | head -1',

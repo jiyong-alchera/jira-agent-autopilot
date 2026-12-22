@@ -15,7 +15,9 @@ const ROOT = path.resolve(__dirname, "..");
 const STATE = path.join(ROOT, "repos", ".state", "devices");
 const { sshArgs } = require(path.join(ROOT, "dashboard", "devices.js"));
 const { readSecrets } = require(path.join(ROOT, "dashboard", "device-agent.js"));
-const { syncExcludes, anchorIgnored } = require(path.join(ROOT, "dashboard", "device-jobs.js"));
+const { syncExcludes, anchorIgnored, gitSyncFiles } = require(path.join(ROOT, "dashboard", "device-jobs.js"));
+const RS = require(path.join(ROOT, "dashboard", "remote-shell.js"));
+const W = require(path.join(ROOT, "dashboard", "remote-agent-win.js"));
 const { collectDeviceAuth, deviceNote, needsMain } = require(path.join(ROOT, "dashboard", "device-auth.js"));
 
 const PRE_FAIL = 98;
@@ -71,6 +73,7 @@ async function main() {
   const sshCmd = ["ssh", ...ssh.slice(0, -1)].map(shq).join(" ");
   const target = ssh[ssh.length - 1];
   const prompt = await readStdin();
+  if (RS.isWindows(d)) return runWindows({ o, d, token, auth, ssh, prompt });
 
   // 기기 쪽 절대 경로 — 프롬프트 · 결과의 경로를 맞추려면 $HOME 을 알아야 한다.
   const home = spawnSync("ssh", [...ssh, "printf %s \"$HOME\""], { encoding: "utf8", timeout: 20000 });
@@ -150,6 +153,120 @@ async function main() {
     }
     rsync(["-az", "--exclude", `${o.key}.lock`, "--include", `${o.key}.*`, "--include", `${o.key}.*/**`, "--exclude", "*", "-e", sshCmd, `${target}:${rbase}/.state/`, `${path.join(o.base, ".state")}/`]);
   } catch (e) { say(`결과 되돌리기 실패: ${e.message}`); }
+  say(`기기 실행 종료(코드 ${code}) · ${Math.round((Date.now() - t0) / 1000)}초`);
+  if (toMain) { say(`기기에 없는 인증이 필요해 메인 디바이스로 넘김: ${toMain}`); process.exit(PRE_FAIL); }
+  process.exit(code);
+}
+
+// tar 를 ssh 로 흘려보낸다(Windows 는 rsync 가 없음). list 는 -C 기준 상대 경로.
+function tarPush(ssh, src, list, remoteCmd) {
+  return new Promise((resolve) => {
+    const tar = spawn("tar", ["-cf", "-", "-C", src, "--null", "-T", "-"], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    tar.stdin.end(list.join("\0") + (list.length ? "\0" : ""));
+    const ch = spawn("ssh", [...ssh, remoteCmd], { stdio: ["pipe", "ignore", "pipe"] });
+    let tail = ""; const take = (b) => { tail = (tail + String(b)).slice(-1500); };
+    tar.stderr.on("data", take); ch.stderr.on("data", take);
+    tar.stdout.pipe(ch.stdin);
+    let tc = null; tar.on("close", (c) => { tc = c; });
+    ch.on("close", (c) => resolve({ code: c === 0 && !tc ? 0 : (c || tc || 1), tail }));
+  });
+}
+
+// 기기의 tar 출력을 받아 로컬 폴더에 푼다.
+function tarPull(ssh, remoteCmd, dest) {
+  return new Promise((resolve) => {
+    fs.mkdirSync(dest, { recursive: true });
+    const ch = spawn("ssh", [...ssh, remoteCmd], { stdio: ["ignore", "pipe", "pipe"] });
+    const tar = spawn("tar", ["-xf", "-", "-C", dest], { stdio: ["pipe", "ignore", "pipe"] });
+    let tail = ""; const take = (b) => { tail = (tail + String(b)).slice(-1500); };
+    ch.stderr.on("data", take); tar.stderr.on("data", take);
+    ch.stdout.pipe(tar.stdin);
+    let cc = null; ch.on("close", (c) => { cc = c; });
+    tar.on("close", (c) => resolve({ code: c === 0 && !cc ? 0 : (cc || c || 1), tail }));
+  });
+}
+
+async function runWindows({ o, d, token, auth, ssh, prompt }) {
+  const target = ssh[ssh.length - 1];
+  const ps = (script, timeout = 120000) => spawnSync("ssh", [...ssh, ...RS.PS_ARGS], { input: script, encoding: "utf8", timeout, maxBuffer: 64 * 1024 * 1024 });
+  const h = ps("$HOME");
+  const home = String(h.stdout || "").trim().split(/\r?\n/).pop().trim();
+  if (h.status !== 0 || !home) { say(`기기에 연결하지 못했습니다: ${(h.stderr || "").trim().split("\n").slice(-1)[0] || ""}`); process.exit(PRE_FAIL); }
+  const rel = W.agentRel(d, o.key);
+  const rbase = `${home}\\${rel}`.replace(/\\/g, "/");
+  const jobId = `j-${crypto.randomBytes(4).toString("hex")}`;
+  const t0 = Date.now();
+  const dirs = o.dirs.filter((x) => fs.existsSync(x) && path.dirname(path.resolve(x)) === o.base);
+  const sentEx = new Map();
+  try {
+    for (const dir of dirs) {
+      const relDir = `${rel}\\${path.basename(dir)}`;
+      const files = gitSyncFiles(dir);
+      if (!files) throw new Error(`${path.basename(dir)} 은 git 작업 폴더가 아닙니다`);
+      sentEx.set(dir, excludesOf(dir));
+      const c = ps(W.cleanScript(relDir), 600000);
+      if (c.status !== 0) throw new Error(`기기 폴더 정리 실패: ${(c.stderr || c.stdout || "").trim().slice(-300)}`);
+      const r = await tarPush(ssh, dir, [...files, ".git"], RS.winUntarCommand(relDir));
+      if (r.code !== 0) throw new Error(`보내기 실패: ${r.tail.trim().slice(-300)}`);
+    }
+    const st = path.join(o.base, ".state");
+    const mine = fs.existsSync(st) ? fs.readdirSync(st).filter((f) => f.startsWith(`${o.key}.`) && !f.endsWith(".lock") && fs.statSync(path.join(st, f)).isFile()) : [];
+    if (mine.length) {
+      const r = await tarPush(ssh, st, mine, RS.winUntarCommand(`${rel}\\.state`));
+      if (r.code !== 0) throw new Error(`상태 파일 보내기 실패: ${r.tail.trim().slice(-300)}`);
+    }
+  } catch (e) { say(`동기화 실패: ${e.message}`); process.exit(PRE_FAIL); }
+  say(`${d.name}(${d.host}, Windows) ${rbase} 로 동기화 ${dirs.length}개 폴더 · ${Math.round((Date.now() - t0) / 100) / 10}초 — 기기에서 claude 실행`);
+
+  const env = { CLAUDE_CODE_OAUTH_TOKEN: token, ...auth.env, CLAUDE_CODE_ARTIFACT: process.env.CLAUDE_CODE_ARTIFACT || "0", AW_KEY: o.key, AW_ON_DEVICE: "1" };
+  say(`인증 전달: ${auth.sent.join(", ")}${auth.skipped.length ? ` · 메인에 없음: ${auth.skipped.join(", ")}` : ""}${auth.expired.length ? ` · 만료로 넘기지 않음: ${auth.expired.join(", ")}` : ""}`);
+  const local = o.base.replace(/\/$/, "");
+  const remotePrompt = prompt.split(local).join(rbase).replace(/\n*$/, "") + deviceNote(auth) + "\n";
+  const extra = auth.mcpConfig ? ["--mcp-config", JSON.stringify(auth.mcpConfig)] : [];
+  const script = W.runScript({ rel, env, prompt: remotePrompt, args: [...o.args, ...extra], key: o.key, jobId });
+
+  const child = spawn("ssh", [...ssh.slice(0, -1), "-T", target, ...RS.PS_ARGS], { stdio: ["pipe", "pipe", "inherit"] });
+  let buf = "", toMain = "";
+  child.stdout.on("data", (c) => {
+    const t = c.toString("utf8").replace(/\r(?=\n)/g, "");
+    process.stdout.write(t);
+    buf += t;
+    let i; while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); toMain = needsMain(line) || toMain; }
+  });
+  let stopping = false;
+  const stopRemote = () => { if (stopping) return; stopping = true; ps(W.stopScript(o.key), 30000); };
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => { stopRemote(); child.kill("SIGTERM"); });
+  child.stdin.end(script);
+  const code = await new Promise((r) => child.on("close", (c) => r(c == null ? 1 : c)));
+  if (buf) toMain = needsMain(buf) || toMain;
+
+  // 결과 되돌리기 — 임시 폴더에 다 받은 뒤에만 rsync 로 반영한다(중간에 끊겨도 메인 폴더를 지우지 않게).
+  for (const dir of dirs) {
+    const relDir = `${rel}\\${path.basename(dir)}`;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aw-ra-"));
+    try {
+      const l = ps(W.listScript(relDir), 300000);
+      if (l.status !== 0) throw new Error(`목록 만들기 실패: ${(l.stderr || "").trim().slice(-300)}`);
+      const r = await tarPull(ssh, W.tarOutCommand(relDir), tmp);
+      if (r.code !== 0 || !fs.existsSync(path.join(tmp, ".git", "HEAD"))) throw new Error(`받기 실패: ${r.tail.trim().slice(-300)}`);
+      const a = ["-rlt", "--delete"]; for (const x of sentEx.get(dir) || excludesOf(dir)) a.push("--exclude", x);
+      rsync([...a, `${tmp}/`, `${dir}/`]);
+      // Windows tar 에는 실행 비트가 없다 — git 이 실행 파일로 아는 것만 되살린다.
+      const ls = spawnSync("git", ["-C", dir, "ls-files", "-s", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+      for (const e of String(ls.stdout || "").split("\0")) { const m = e.match(/^100755 \S+ \d+\t(.+)$/); if (m) { try { fs.chmodSync(path.join(dir, m[1]), 0o755); } catch {} } }
+    } catch (e) { say(`결과 되돌리기 실패(${path.basename(dir)}): ${e.message}`); }
+    finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }
+  try {
+    const stl = ps([`$s=Join-Path $HOME ${RS.psq(`${rel}\\.state`)}`, "if(Test-Path $s){",
+      `  $fs=@(Get-ChildItem -LiteralPath $s -File | Where-Object { $_.Name -like ${RS.psq(`${o.key}.*`)} -and $_.Name -ne ${RS.psq(`${o.key}.lock`)} } | ForEach-Object { $_.Name })`,
+      `  [IO.File]::WriteAllLines((Join-Path $HOME ${RS.psq(`${rel}\\.state.aw-list.txt`)}),[string[]]$fs,(New-Object System.Text.UTF8Encoding $false)) }`, "$global:LASTEXITCODE=0", ""].join("\n"));
+    if (stl.status === 0) {
+      const w = RS.winDir(rel);
+      const r = await tarPull(ssh, `cmd /d /c "cd /d "%USERPROFILE%\\${w}\\.state" && tar -cf - -T "%USERPROFILE%\\${w}\\.state.aw-list.txt""`, path.join(o.base, ".state"));
+      if (r.code !== 0) say(`상태 파일 되돌리기 경고: ${r.tail.trim().slice(-200)}`);
+    }
+  } catch (e) { say(`상태 파일 되돌리기 실패: ${e.message}`); }
   say(`기기 실행 종료(코드 ${code}) · ${Math.round((Date.now() - t0) / 1000)}초`);
   if (toMain) { say(`기기에 없는 인증이 필요해 메인 디바이스로 넘김: ${toMain}`); process.exit(PRE_FAIL); }
   process.exit(code);
