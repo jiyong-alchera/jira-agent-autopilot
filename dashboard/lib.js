@@ -1621,7 +1621,40 @@ function reviewLoopStage(text, key) {
   return null;
 }
 
+// 카드 처리 중 단계 — build/plan(<KEY>.lock)·review(<KEY>.review.lock)·리뷰 승인 루프(<KEY>.reviewloop.lock).
+// 여러 단계가 동시에 돌 수 있어 목록으로 돌려준다. PID 가 죽은 락(스테일)은 뺀다.
+function cardProcPhases(stateDir, key, isAlive) {
+  const path = require("path");
+  const phases = [];
+  for (const suffix of [".lock", ".review.lock", ".reviewloop.lock"]) {
+    const lock = path.join(stateDir, `${key}${suffix}`);
+    if (!fs.existsSync(lock)) continue;
+    let pid = null; try { pid = parseInt(fs.readFileSync(`${lock}.pid`, "utf8").trim(), 10); } catch {}
+    if (pid && !isAlive(pid)) continue;
+    let ph = "run"; try { ph = fs.readFileSync(`${lock}.phase`, "utf8").trim() || "run"; } catch {}
+    phases.push(ph);
+  }
+  return phases;
+}
+
+// 실행 중인 에픽 러너 중 이 카드를 잡고 있는 것 — { epic, step } 또는 null.
+// statusOf(epicKey) 는 epicRunStatus 와 같은 모양({ running, workers, current, step })을 돌려준다.
+function epicHoldingCard(stateDir, key, statusOf) {
+  let files = [];
+  try { files = fs.readdirSync(stateDir).filter((f) => f.endsWith(".epic.json")); } catch { return null; }
+  for (const f of files) {
+    const ek = f.slice(0, -".epic.json".length);
+    let st; try { st = statusOf(ek); } catch { continue; }
+    if (!st || !st.running) continue;
+    const w = Array.isArray(st.workers) ? st.workers.find((x) => x && x.key === key) : null;
+    if (w) return { epic: ek, step: w.step || st.step || "" };
+    if (!Array.isArray(st.workers) && st.current && st.current.key === key) return { epic: ek, step: st.current.step || st.step || "" };
+  }
+  return null;
+}
+
 module.exports = {
+  cardProcPhases, epicHoldingCard,
   epicOwnedBy, reviewLoopStage, blockerLinkBody, shouldLinkBlocker, oldLogFiles, agentLogKey, CONSOLE_RETENTION_DAYS_DEFAULT, CONSOLE_AUTO_ARCHIVE_HOURS_DEFAULT,
   DEFAULT_CREDS, readJson, writeJson, slugify, triggerClause, detectJql,
   adfToText, adfSegments, toADF, mdInline, mdToADF, buildReplyADF, maskCreds, applyCreds, createStore, doneStatusList, effectiveDoneStatuses,

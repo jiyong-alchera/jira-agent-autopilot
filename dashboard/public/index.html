@@ -2628,6 +2628,175 @@ function EpicPanel({ projects, flash, jump }) {
   );
 }
 
+// 단일 작업 — 프로젝트를 골라 Jira 티켓 한 장을 계획 · 개발 · 리뷰로 바로 돌리고 진행을 지켜본다.
+// 트리거 라벨이 없는 티켓도 다룬다. 에픽 러너가 잡고 있는 카드는 겹쳐 돌리지 않도록 실행을 막는다.
+const SINGLE_RECENT_KEY = "single.recent";
+const SINGLE_PHASE_LABEL = { plan: "계획", build: "개발", review: "리뷰" };
+function SingleTask({ projects, flash }) {
+  const usable = (projects || []).filter((p) => p.enabled !== false && p.projectKey);
+  const [pid, setPid] = useState(() => localStorage.getItem("single.project") || "");
+  const [input, setInput] = useState("");
+  const [key, setKey] = useState("");
+  const [st, setSt] = useState(null);
+  const [err, setErr] = useState("");
+  const [prs, setPrs] = useState(null);
+  const [logPhase, setLogPhase] = useState("build");
+  const [log, setLog] = useState("");
+  const [withLoop, setWithLoop] = useState(true);
+  const [busy, setBusy] = useState("");
+  const [recent, setRecent] = useState(() => { try { return JSON.parse(localStorage.getItem(SINGLE_RECENT_KEY) || "[]"); } catch { return []; } });
+  const proj = usable.find((p) => p.id === pid) || usable[0] || null;
+  const P = proj ? proj.id : "";
+  useEffect(() => { if (P) localStorage.setItem("single.project", P); }, [P]);
+  const q = `project=${encodeURIComponent(P)}`;
+  const normKey = (v) => {
+    const t = String(v || "").trim().toUpperCase();
+    if (/^[0-9]+$/.test(t) && proj) return `${proj.projectKey}-${t}`;
+    return t;
+  };
+  const remember = (k, summary) => {
+    const next = [{ project: P, key: k, summary: summary || "" }, ...recent.filter((r) => !(r.project === P && r.key === k))].slice(0, 10);
+    setRecent(next); localStorage.setItem(SINGLE_RECENT_KEY, JSON.stringify(next));
+  };
+  const loadStatus = async (k = key) => {
+    if (!k) return null;
+    const r = await api.get(`/api/cards/${k}/status?${q}`);
+    if (!r.ok) { setErr(r.message || "조회 실패"); return null; }
+    setErr(""); setSt(r); return r;
+  };
+  const loadPrs = async (k = key) => { if (!k) return; const r = await api.get(`/api/cards/${k}/prs?strict=1&${q}`); setPrs(r.ok ? r.prs : []); };
+  const loadLog = async (k = key, ph = logPhase) => { if (!k) return; const r = await api.get(`/api/claude-log/${k}/${ph}?lines=300&${q}`); setLog(r.ok ? r.log : (r.message || "")); };
+  const open = async (raw) => {
+    const k = normKey(raw);
+    if (!/^[A-Z][A-Z0-9]+-[0-9]+$/.test(k)) { setErr("티켓 키 형식이 아닙니다 (예: AML-838 또는 838)"); return; }
+    setKey(k); setInput(k); setSt(null); setPrs(null); setLog("");
+    const r = await loadStatus(k);
+    if (r) {
+      remember(k, r.issue && r.issue.summary);
+      const ph = (r.phases || []).find((x) => SINGLE_PHASE_LABEL[x]) || logPhase;
+      setLogPhase(ph); loadLog(k, ph); loadPrs(k);
+    }
+  };
+  useEffect(() => {
+    if (!key) return;
+    const t = setInterval(() => { loadStatus(); loadLog(); }, 5000);
+    const t2 = setInterval(() => loadPrs(), 30000);
+    return () => { clearInterval(t); clearInterval(t2); };
+  }, [key, logPhase, P]);
+  const phases = (st && st.phases) || [];
+  const running = phases.length > 0;
+  const heldByEpic = st && st.epic;
+  const run = async (phase) => {
+    setBusy(phase);
+    const r = await api.post(`/api/cards/${key}/run`, { phase, reviewLoopAfter: phase === "build" && withLoop, project: P });
+    setBusy("");
+    flash(r.ok ? `${key} ${SINGLE_PHASE_LABEL[phase]} 시작${r.pid ? ` (pid ${r.pid})` : ""}` : (r.message || "실행 실패"));
+    setLogPhase(phase); setTimeout(() => { loadStatus(); loadLog(key, phase); }, 1500);
+  };
+  const stop = async () => {
+    setBusy("stop");
+    const r = await api.post(`/api/cards/${key}/stop`, { project: P });
+    setBusy("");
+    flash(r.ok ? `${key} ${r.message || "중지"}` : (r.message || "중지 실패"));
+    setTimeout(() => loadStatus(), 1000);
+  };
+  const ciCls = (c) => c === "pass" ? "text-emerald-300" : c === "fail" ? "text-rose-300" : "text-amber-300";
+  const btn = "text-sm font-semibold px-3 py-1.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed transition";
+  const blockReason = heldByEpic ? `에픽 ${st.epic.epic} 러너가 이 카드를 처리 중입니다(${st.epic.step || "진행"}). 에픽 화면에서 다루세요.`
+    : running ? `이미 처리 중입니다: ${phases.join("+")}` : "";
+  return (
+    <React.Fragment>
+      <Section title="단일 작업 — 티켓 한 장 바로 처리">
+        {usable.length === 0 ? <p className="text-slate-500 text-sm">프로젝트 키가 설정된 활성 프로젝트가 없습니다.</p> : (
+          <React.Fragment>
+            <div className="flex flex-wrap items-center gap-2">
+              <select id="single-project" value={P} onChange={(e) => { setPid(e.target.value); setKey(""); setSt(null); setErr(""); }}
+                className="bg-slate-800 border border-slate-600 rounded-lg pl-3 pr-8 py-2 text-sm focus:outline-none focus:border-indigo-400">
+                {usable.map((p) => <option key={p.id} value={p.id}>{p.name || p.id} ({p.projectKey})</option>)}
+              </select>
+              <input id="single-key" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") open(input); }} spellCheck={false}
+                placeholder={proj ? `${proj.projectKey}-123 또는 123` : "티켓 키"}
+                className="w-56 bg-slate-800 border border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-400" />
+              <button id="single-open" onClick={() => open(input)} className={`${btn} bg-indigo-600 hover:bg-indigo-500 text-white`}>불러오기</button>
+              {key && <button onClick={() => { loadStatus(); loadPrs(); loadLog(); }} className={`${btn} bg-slate-700 hover:bg-slate-600 text-slate-200`}>새로고침</button>}
+            </div>
+            {recent.filter((r) => r.project === P).length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-1.5 text-xs">
+                <span className="text-slate-500 mr-1 py-1">최근</span>
+                {recent.filter((r) => r.project === P).map((r) => (
+                  <button key={r.key} onClick={() => open(r.key)} title={r.summary}
+                    className={`px-2 py-1 rounded-full border ${r.key === key ? "border-indigo-400 text-indigo-200" : "border-slate-600 text-slate-300 hover:border-indigo-500/50"}`}>{r.key}</button>
+                ))}
+              </div>
+            )}
+            {err && <p className="mt-3 text-sm text-rose-300">{err}</p>}
+          </React.Fragment>
+        )}
+      </Section>
+
+      {key && st && (
+        <Section title={<span>{key} <span className="text-slate-400 font-normal">{st.issue ? st.issue.summary : ""}</span></span>}
+          right={<a href={st.url} target="_blank" rel="noreferrer" className="text-xs text-indigo-300 hover:underline">Jira 에서 열기 ↗</a>}>
+          {st.issueError && <p className="mb-3 text-sm text-rose-300">티켓을 불러오지 못했습니다: {st.issueError}</p>}
+          {st.projectMismatch && <p className="mb-3 text-sm text-amber-300">이 티켓 키는 {proj && proj.projectKey} 프로젝트 키가 아닙니다. 프로젝트를 확인하세요.</p>}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
+            <div><span className="text-slate-400 w-20 inline-block">상태</span>{st.issue ? st.issue.status : "-"}{st.issue && st.issue.type ? <span className="text-slate-500"> · {st.issue.type}</span> : null}</div>
+            <div><span className="text-slate-400 w-20 inline-block">담당자</span>{(st.issue && st.issue.assignee) || "없음"}</div>
+            <div><span className="text-slate-400 w-20 inline-block">상위</span>{st.issue && st.issue.parent ? `${st.issue.parent.key} ${st.issue.parent.summary}` : "없음"}</div>
+            <div><span className="text-slate-400 w-20 inline-block">대상 레포</span>{(st.repos || []).join(", ") || "-"}</div>
+            <div className="md:col-span-2"><span className="text-slate-400 w-20 inline-block">라벨</span>{st.issue && st.issue.labels.length ? st.issue.labels.map((l) => <span key={l} className="inline-block mr-1 mb-1 text-xs px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">{l}</span>) : "없음"}</div>
+            <div><span className="text-slate-400 w-20 inline-block">처리 중</span>{running ? <span className="text-amber-300 font-semibold">{phases.map((x) => SINGLE_PHASE_LABEL[x] || x).join(" + ")}</span> : <span className="text-slate-500">없음</span>}</div>
+            <div><span className="text-slate-400 w-20 inline-block">실행 장비</span>{st.device ? `${st.device.name}${st.device.agent ? " (에이전트도 이 기기)" : ""}` : (running ? "메인 디바이스" : "-")}</div>
+          </div>
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <button id="single-plan" disabled={!!blockReason || !!busy} onClick={() => run("plan")} className={`${btn} bg-slate-700 hover:bg-slate-600 text-slate-100`}>계획</button>
+            <button id="single-build" disabled={!!blockReason || !!busy} onClick={() => run("build")} className={`${btn} bg-indigo-600 hover:bg-indigo-500 text-white`}>개발</button>
+            <label className="text-xs text-slate-300 flex items-center gap-1 mr-2"><input type="checkbox" checked={withLoop} onChange={(e) => setWithLoop(e.target.checked)} />PR 뒤 승인까지 리뷰 루프</label>
+            <button id="single-review" disabled={!!blockReason || !!busy} onClick={() => run("review")} className={`${btn} bg-violet-600 hover:bg-violet-500 text-white`}>리뷰</button>
+            <button id="single-stop" disabled={!running || !!heldByEpic || !!busy} onClick={stop} className={`${btn} bg-rose-600 hover:bg-rose-500 text-white`}>중지</button>
+            {busy && <span className="text-xs text-slate-400">요청 중…</span>}
+          </div>
+          {blockReason && <p className="mt-2 text-xs text-amber-300">{blockReason}</p>}
+        </Section>
+      )}
+
+      {key && st && (
+        <Section title="연동 PR" right={<button onClick={() => loadPrs()} className="text-xs text-slate-300 hover:text-indigo-300">새로고침</button>}>
+          {prs === null ? <p className="text-slate-500 text-sm">불러오는 중…</p> : prs.length === 0 ? <p className="text-slate-500 text-sm">연동된 PR 이 없습니다.</p> : (
+            <table className="w-full text-sm table-fixed">
+              <thead><tr className="text-slate-400 text-left border-b border-slate-700"><th className="py-2 w-40">레포</th><th className="w-20">번호</th><th>제목</th><th className="w-20">상태</th><th className="w-16">CI</th><th className="w-28">병합 가능</th></tr></thead>
+              <tbody>
+                {prs.map((p) => (
+                  <tr key={`${p.owner}#${p.number}`} className="border-b border-slate-800">
+                    <td className="py-2 truncate text-slate-300">{p.repo}</td>
+                    <td><a href={p.url} target="_blank" rel="noreferrer" className="text-indigo-300 hover:underline">#{p.number}</a></td>
+                    <td className="truncate pr-3" title={p.title}>{p.title}</td>
+                    <td className="text-slate-300">{p.state === "OPEN" ? (p.isDraft ? "초안" : "열림") : p.state === "MERGED" ? "병합됨" : "닫힘"}</td>
+                    <td className={ciCls(p.ci)}>{p.ci || "-"}</td>
+                    <td className="text-slate-300">{p.state !== "OPEN" ? "-" : p.mergeable === "MERGEABLE" ? "가능" : p.mergeable === "CONFLICTING" ? "충돌" : "확인 중"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Section>
+      )}
+
+      {key && st && (
+        <Section title="claude 실행 로그" right={
+          <div className="flex gap-1">
+            {["plan", "build", "review"].map((ph) => (
+              <button key={ph} onClick={() => { setLogPhase(ph); loadLog(key, ph); }}
+                className={`text-xs px-2 py-1 rounded ${logPhase === ph ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700"}`}>{SINGLE_PHASE_LABEL[ph]}</button>
+            ))}
+          </div>}>
+          <pre id="single-log" className="text-xs bg-slate-950 border border-slate-800 rounded-lg p-3 max-h-[480px] overflow-auto whitespace-pre-wrap break-all text-slate-300">{log || "(로그 없음)"}</pre>
+        </Section>
+      )}
+    </React.Fragment>
+  );
+}
+
 function App() {
   const [projects, setProjects] = useState(null);
   const [status, setStatus] = useState({ plan: { running: false }, build: { running: false }, review: { running: false } });
@@ -2669,7 +2838,7 @@ function App() {
   };
   const loadActive = async () => { const r = await api.get("/api/active"); if (r.ok) { setActive(r.issues || []); setActiveErr((r.errors || []).length ? `일부 프로젝트 조회 실패: ${r.errors.map((e) => e.project).join(", ")}` : ""); } else setActiveErr(r.message || "조회 실패"); };
   // 화면 분리 — 홈 · 루프 제어 · Sentry · 프로젝트 · 활성화된 작업. 숨긴 화면도 마운트를 유지해 상태 · 갱신 · 점프가 그대로 동작한다.
-  const VIEWS = ["home", "loops", "sentry", "projects", "active", "history", "logs"];
+  const VIEWS = ["home", "loops", "sentry", "projects", "active", "single", "history", "logs"];
   const viewOf = () => { const v = (location.hash || "").slice(1); return VIEWS.includes(v) ? v : "home"; };
   const [view, setViewState] = useState(viewOf);
   useEffect(() => { const f = () => setViewState(viewOf()); window.addEventListener("hashchange", f); return () => window.removeEventListener("hashchange", f); }, []);
@@ -2726,7 +2895,7 @@ function App() {
           className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-700 hover:bg-indigo-600 text-slate-200 text-sm font-bold transition">i</button>
       </h1>
       <nav className="flex flex-wrap items-center gap-1.5 mb-2">
-        {[["home", "홈"], ["loops", "루프 제어"], ["sentry", "Sentry 자동 처리"], ["projects", `프로젝트 ${projects.length}`], ["active", `활성화된 작업 ${active.length}`], ["history", "처리 이력"], ["logs", "실시간 로그"]].map(([v, label]) => (
+        {[["home", "홈"], ["loops", "루프 제어"], ["sentry", "Sentry 자동 처리"], ["projects", `프로젝트 ${projects.length}`], ["active", `활성화된 작업 ${active.length}`], ["single", "단일 작업"], ["history", "처리 이력"], ["logs", "실시간 로그"]].map(([v, label]) => (
           <button key={v} onClick={() => setView(v)} aria-current={view === v ? "page" : undefined}
             className={`text-sm font-semibold px-3 py-1 rounded-lg transition ${view === v ? "bg-indigo-600 text-white" : "bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"}`}>{label}</button>
         ))}
@@ -2812,6 +2981,10 @@ function App() {
         )}
       </Section>
 
+      </div>
+
+      <div className={show("single")}>
+        {projects && <SingleTask projects={projects} flash={flash} />}
       </div>
 
       <div className={show("history")}>

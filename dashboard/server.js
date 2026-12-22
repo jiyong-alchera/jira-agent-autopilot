@@ -954,6 +954,34 @@ app.post("/api/cards/:key/resolve-conflict", async (req, res) => {
   } catch (e) { fail(res, e); }
 });
 
+// 단일 작업 화면 — 카드 한 장의 지금 상태: 처리 중 단계, 잡고 있는 에픽 러너, 실행 장비 예약, 티켓 요약, 대상 레포.
+// 트리거 라벨이 없는 카드도 조회한다(카드 목록 JQL 과 무관).
+app.get("/api/cards/:key/status", async (req, res) => {
+  const key = String(req.params.key || "").toUpperCase();
+  if (!/^[A-Z][A-Z0-9]+-[0-9]+$/.test(key)) return res.status(400).json({ ok: false, message: "이슈 키 형식 오류" });
+  try {
+    const { id, cfg, cred } = resolveProject(req);
+    const stateDir = stateDirOf(cfg);
+    const phases = lib.cardProcPhases(stateDir, key, isAlive);
+    const epic = lib.epicHoldingCard(stateDir, key, (ek) => epicRunStatus(cfg, ek));
+    const resv = deviceReservations.list().find((r) => r.key === key) || null;
+    const device = resv ? { id: resv.deviceId || null, name: resv.deviceId ? ((devices.get(resv.deviceId) || {}).name || resv.deviceId) : "메인 디바이스", agent: !!resv.agent } : null;
+    let issue = null, issueError = "";
+    try {
+      const i = await jiraReq("GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,status,labels,assignee,parent,issuetype,updated`, null, cfg, cred);
+      const f = i.fields || {};
+      issue = {
+        summary: f.summary || "", status: (f.status && f.status.name) || "", statusCategory: (f.status && f.status.statusCategory && f.status.statusCategory.key) || "",
+        labels: f.labels || [], assignee: (f.assignee && f.assignee.displayName) || null, type: (f.issuetype && f.issuetype.name) || "",
+        parent: f.parent ? { key: f.parent.key, summary: (f.parent.fields && f.parent.fields.summary) || "" } : null, updated: f.updated || null,
+      };
+    } catch (e) { issueError = String(e.message || e).slice(0, 200); }
+    const repos = cardRepos(cfg, (issue && issue.labels) || []).map((r) => r.name);
+    const projectMismatch = !!(cfg.projectKey && !key.startsWith(`${cfg.projectKey}-`));
+    res.json({ ok: true, key, project: id, url: `https://${cfg.jiraSite}/browse/${key}`, phases, epic, device, issue, issueError, repos, projectMismatch });
+  } catch (e) { fail(res, e); }
+});
+
 // 처리 중인 카드의 claude 작업 중지 — 락 PID 의 프로세스 트리(run-jira-agent.sh→claude→도구)를 종료.
 // body.phase 지정 시 그 단계만: 'review' → <KEY>.review.lock, 'plan'/'build' → <KEY>.lock. 없으면 전부.
 // (루프/run-cycle/다른 카드는 건드리지 않음)
@@ -2076,18 +2104,7 @@ async function buildProjectCards(cfg, cred) {
   // 처리 중 여부: 카드별 락 + '살아있는' PID 확인. build/plan(<KEY>.lock)·review(<KEY>.review.lock)·
   // 리뷰 승인 루프(<KEY>.reviewloop.lock) 모두 인식.
   // 여러 단계가 동시에 돌 수 있으므로(예: build+review) 활성 단계 목록을 반환. 스테일 락(죽은 PID)은 제외.
-  const procPhases = (key) => {
-    const phases = [];
-    for (const suffix of [".lock", ".review.lock", ".reviewloop.lock"]) {
-      const lock = path.join(stateDir, `${key}${suffix}`);
-      if (!fs.existsSync(lock)) continue;
-      let pid = null; try { pid = parseInt(fs.readFileSync(`${lock}.pid`, "utf8").trim(), 10); } catch {}
-      if (pid && !isAlive(pid)) continue;   // 죽은 프로세스(스테일 락) → 무시
-      let ph = "run"; try { ph = fs.readFileSync(`${lock}.phase`, "utf8").trim() || "run"; } catch {}
-      phases.push(ph);
-    }
-    return phases;
-  };
+  const procPhases = (key) => lib.cardProcPhases(stateDir, key, isAlive);
   const labelStage = (it) => {
     if (it.labels.includes(cfg.failedLabel)) return "failed";
     if (it.labels.includes(cfg.prOpenLabel)) return "await-merge";   // PR 올림 → 병합 대기
