@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { spawn: nodeSpawn } = require("child_process");
+const { spawn: nodeSpawn, spawnSync } = require("child_process");
 const monitorLib = require("./lib-monitor");
 const RS = require("./remote-shell");
 
@@ -14,7 +14,40 @@ const DEFAULT_TIMEOUT_SEC = 30 * 60;
 const MAX_TIMEOUT_SEC = 3 * 60 * 60;
 const KEEP_JOBS = 200;
 // 동기화에서 빼는 것 — 기기 쪽에서 설치 · 빌드한 결과는 --delete 에도 남는다.
-const SYNC_EXCLUDES = [".git/", "node_modules/", ".next/", ".turbo/", ".gradle/", "build/", "dist/", "target/", ".aw-run.pid"];
+// 폴더 이름(build/ 등)으로 빼면 어디에 있든 걸려 추적 중인 소스까지 빠진다(aml-lite 의 frontend/design/build ·
+// electron/build, 2026-12-21 AML-835). 그래서 git 이 무시하는 경로만 위치를 고정(/경로)해 뺀다.
+const FIXED_EXCLUDES = [".git/", "node_modules/", ".aw-run.pid"];
+// git 저장소가 아니거나 git 을 못 부를 때 — 맨 위 폴더의 흔한 산출물만.
+const FALLBACK_EXCLUDES = [".next/", ".turbo/", ".gradle/", "/build/", "/dist/", "/target/"];
+const SYNC_EXCLUDES = [...FIXED_EXCLUDES, ...FALLBACK_EXCLUDES];
+const MAX_IGNORED = 5000;
+
+// `git ls-files --others --ignored --exclude-standard --directory -z` 출력 → rsync 용 고정 경로(/a/b/)
+function anchorIgnored(z) {
+  return String(z || "").split("\0").filter(Boolean)
+    .filter((p) => !/(^|\/)(node_modules|\.git)\/?$/.test(p))
+    .slice(0, MAX_IGNORED).map((p) => `/${p}`);
+}
+
+function gitIgnored(dir, run = spawnSync) {
+  const r = run("git", ["-C", dir, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 60000 });
+  if (!r || r.status !== 0) return null;
+  return anchorIgnored(r.stdout);
+}
+
+// keepGit: 기기에서 커밋 · 푸시할 에이전트 작업은 .git 까지 옮긴다. ignored 를 주면 git 을 다시 부르지 않는다.
+function syncExcludes(dir, { keepGit = false, ignored, run } = {}) {
+  const ig = ignored !== undefined ? ignored : gitIgnored(dir, run);
+  const base = keepGit ? FIXED_EXCLUDES.filter((x) => x !== ".git/") : FIXED_EXCLUDES;
+  return [...new Set([...base, ...(ig || FALLBACK_EXCLUDES)])];
+}
+
+// Windows(tar) 로 보낼 파일 — 추적 중 + 무시되지 않은 새 파일. 지워진 추적 파일은 뺀다. git 이 아니면 null.
+function gitSyncFiles(dir, run = spawnSync, exists = fs.existsSync) {
+  const r = run("git", ["-C", dir, "ls-files", "--cached", "--others", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, timeout: 60000 });
+  if (!r || r.status !== 0) return null;
+  return [...new Set(String(r.stdout || "").split("\0").filter(Boolean))].filter((f) => exists(path.join(dir, f)));
+}
 const REMOTE_PATH = 'export PATH="$HOME/.local/bin:$HOME/autopilot-worker/tools/bin:/opt/homebrew/bin:/usr/local/bin:/usr/local/go/bin:$PATH"; [ -f "$HOME/autopilot-worker/tools/env.sh" ] && . "$HOME/autopilot-worker/tools/env.sh"';
 
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -50,9 +83,9 @@ function stopScript(dir) {
   ].join("\n");
 }
 
-function rsyncArgs({ src, device, dir, sshCmd }) {
+function rsyncArgs({ src, device, dir, sshCmd, excludes }) {
   const a = ["-az", "--delete"];
-  for (const x of SYNC_EXCLUDES) a.push("--exclude", x);
+  for (const x of excludes || syncExcludes(src)) a.push("--exclude", x);
   a.push("--rsync-path", `mkdir -p ${dir} && rsync`, "-e", sshCmd, src.replace(/\/?$/, "/"), `${device.user}@${device.host}:${dir}/`);
   return a;
 }
@@ -164,8 +197,12 @@ function createDeviceJobs({ devices, stateDir, srcRoot, spawn = nodeSpawn, now =
   // Windows 는 rsync 가 없어 tar 로 묶어 보낸다(--delete 없음: 지운 파일은 기기에 남는다).
   function tarSync(d, src, dir) {
     return new Promise((resolve) => {
-      const ex = SYNC_EXCLUDES.flatMap((x) => ["--exclude", x.replace(/\/$/, "")]);
-      const tar = spawn("tar", ["-cf", "-", ...ex, "-C", src, "."], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, COPYFILE_DISABLE: "1" } });
+      // git 이면 보낼 파일 목록을 그대로 넘긴다(이름 패턴으로 빼지 않음). 아니면 맨 위 산출물만 뺀다.
+      const files = gitSyncFiles(src);
+      const ex = SYNC_EXCLUDES.flatMap((x) => ["--exclude", x.startsWith("/") ? `.${x.replace(/\/$/, "")}` : x.replace(/\/$/, "")]);
+      const args = files ? ["-cf", "-", "-C", src, "--null", "-T", "-"] : ["-cf", "-", ...ex, "-C", src, "."];
+      const tar = spawn("tar", args, { stdio: [files ? "pipe" : "ignore", "pipe", "pipe"], env: { ...process.env, COPYFILE_DISABLE: "1" } });
+      if (files) tar.stdin.end(files.join("\0") + (files.length ? "\0" : ""));
       const ssh = spawn("ssh", devices.sshArgs(d, ["-T"]).concat([RS.winUntarCommand(dir)]), { stdio: ["pipe", "pipe", "pipe"] });
       let tail = "";
       const take = (b) => { tail = (tail + String(b)).slice(-2000); };
@@ -288,4 +325,4 @@ function mountDeviceJobs(app, { jobs }) {
   app.post("/api/devices/:id/jobs/:jobId/stop", async (req, res) => { try { res.json({ ok: true, job: await jobs.stop(req.params.id, req.params.jobId) }); } catch (e) { send(res, e); } });
 }
 
-module.exports = { createDeviceJobs, mountDeviceJobs, isLoopback, groupRemoteJobs, runScript, stopScript, rsyncArgs, normalizeRunInput, jobDir, JOB_TAG_RE, SYNC_EXCLUDES, DEFAULT_TIMEOUT_SEC };
+module.exports = { createDeviceJobs, mountDeviceJobs, isLoopback, groupRemoteJobs, runScript, stopScript, rsyncArgs, normalizeRunInput, jobDir, JOB_TAG_RE, SYNC_EXCLUDES, FIXED_EXCLUDES, FALLBACK_EXCLUDES, anchorIgnored, gitIgnored, syncExcludes, gitSyncFiles, DEFAULT_TIMEOUT_SEC };

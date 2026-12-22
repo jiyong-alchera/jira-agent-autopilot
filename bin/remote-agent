@@ -15,14 +15,14 @@ const ROOT = path.resolve(__dirname, "..");
 const STATE = path.join(ROOT, "repos", ".state", "devices");
 const { sshArgs } = require(path.join(ROOT, "dashboard", "devices.js"));
 const { readSecrets } = require(path.join(ROOT, "dashboard", "device-agent.js"));
-const { SYNC_EXCLUDES } = require(path.join(ROOT, "dashboard", "device-jobs.js"));
+const { syncExcludes, anchorIgnored } = require(path.join(ROOT, "dashboard", "device-jobs.js"));
 const { collectDeviceAuth, deviceNote, needsMain } = require(path.join(ROOT, "dashboard", "device-auth.js"));
 
 const PRE_FAIL = 98;
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const say = (m) => process.stderr.write(`[remote-agent] ${m}\n`);
-// 작업 폴더는 .git 까지 옮겨야 기기에서 커밋 · 푸시할 수 있다. 무거운 설치 · 빌드 결과만 뺀다.
-const EXCLUDES = SYNC_EXCLUDES.filter((x) => x !== ".git/");
+// 작업 폴더는 .git 까지 옮겨야 기기에서 커밋 · 푸시할 수 있다. git 이 무시하는 설치 · 빌드 결과만 뺀다.
+const excludesOf = (dir, ignored) => syncExcludes(dir, { keepGit: true, ignored });
 
 function parse(argv) {
   const o = { device: process.env.AW_DEVICE || "", key: process.env.AW_KEY || "", base: "", dirs: [], args: [] };
@@ -81,9 +81,12 @@ async function main() {
   const t0 = Date.now();
 
   const dirs = o.dirs.filter((x) => fs.existsSync(x) && path.dirname(path.resolve(x)) === o.base);
+  const sentEx = new Map();
   try {
     for (const dir of dirs) {
-      const a = ["-az", "--delete"]; for (const x of EXCLUDES) a.push("--exclude", x);
+      const ex = excludesOf(dir);
+      sentEx.set(dir, ex);
+      const a = ["-az", "--delete"]; for (const x of ex) a.push("--exclude", x);
       rsync([...a, "--rsync-path", `mkdir -p ${rbase} && rsync`, "-e", sshCmd, `${dir}/`, `${target}:${rbase}/${path.basename(dir)}/`]);
     }
     const st = path.join(o.base, ".state");
@@ -136,7 +139,12 @@ async function main() {
   // 결과 되돌리기 — 커밋 · 브랜치 · 요약 파일. 무거운 산출물은 양쪽 모두 건드리지 않는다.
   try {
     for (const dir of dirs) {
-      const a = ["-az", "--delete"]; for (const x of EXCLUDES) a.push("--exclude", x);
+      // 기기에서 새로 생긴 산출물(target/ 등)도 가져오지 않도록 기기 쪽 git 무시 목록을 더한다.
+      const rdir = `${rbase}/${path.basename(dir)}`;
+      const r = spawnSync("ssh", [...ssh, `git -C ${shq(rdir)} ls-files --others --ignored --exclude-standard --directory -z`], { encoding: "utf8", timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
+      const remoteIg = r.status === 0 ? anchorIgnored(r.stdout) : null;
+      const ex = [...new Set([...(sentEx.get(dir) || excludesOf(dir)), ...(remoteIg || excludesOf(dir, null))])];
+      const a = ["-az", "--delete"]; for (const x of ex) a.push("--exclude", x);
       rsync([...a, "-e", sshCmd, `${target}:${rbase}/${path.basename(dir)}/`, `${dir}/`]);
     }
     rsync(["-az", "--exclude", `${o.key}.lock`, "--include", `${o.key}.*`, "--include", `${o.key}.*/**`, "--exclude", "*", "-e", sshCmd, `${target}:${rbase}/.state/`, `${path.join(o.base, ".state")}/`]);

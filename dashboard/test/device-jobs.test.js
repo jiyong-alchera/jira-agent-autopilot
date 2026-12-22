@@ -155,3 +155,49 @@ test("isLoopback: 이 맥 안에서 온 요청만", () => {
   for (const a of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) assert.strictEqual(J.isLoopback(a), true, a);
   for (const a of ["192.168.2.10", "::ffff:192.168.2.10", "", undefined]) assert.strictEqual(J.isLoopback(a), false, String(a));
 });
+
+// 동기화 제외 — 폴더 이름으로 빼면 추적 중인 소스(frontend/design/build · electron/build)까지 빠졌다(AML-835).
+test("anchorIgnored: git 무시 목록을 맨 앞 / 로 고정하고 node_modules · .git 은 고정 규칙에 맡긴다", () => {
+  assert.deepStrictEqual(J.anchorIgnored("target/\0frontend/node_modules/\0dist/app.exe\0.git/\0"), ["/target/", "/dist/app.exe"]);
+  assert.deepStrictEqual(J.anchorIgnored(""), []);
+});
+
+test("syncExcludes: git 이면 무시 목록만, 아니면 맨 위 산출물만 · keepGit 은 .git 을 옮긴다", () => {
+  const ok = () => ({ status: 0, stdout: "target/\0electron/out/\0" });
+  const ex = J.syncExcludes("/r", { run: ok });
+  assert.deepStrictEqual(ex, [".git/", "node_modules/", ".aw-run.pid", "/target/", "/electron/out/"]);
+  assert.ok(!ex.includes("build/"), "이름만으로 build/ 를 빼지 않는다");
+  const noGit = J.syncExcludes("/r", { run: () => ({ status: 128, stdout: "" }) });
+  assert.ok(noGit.includes("/build/") && !noGit.includes("build/"));
+  assert.ok(!J.syncExcludes("/r", { keepGit: true, run: ok }).includes(".git/"));
+  assert.deepStrictEqual(J.syncExcludes("/r", { ignored: ["/x/"] }), [".git/", "node_modules/", ".aw-run.pid", "/x/"]);
+});
+
+test("rsyncArgs: 넘긴 제외 목록을 그대로 쓴다", () => {
+  const a = J.rsyncArgs({ src: "/r/a", device: { user: "u", host: "h" }, dir: "w/a", sshCmd: "ssh", excludes: [".git/", "/target/"] });
+  assert.deepStrictEqual(a.filter((x, i) => a[i - 1] === "--exclude"), [".git/", "/target/"]);
+});
+
+test("gitSyncFiles: 추적 + 새 파일, 지워진 추적 파일은 뺀다 · git 이 아니면 null", () => {
+  const run = () => ({ status: 0, stdout: "frontend/design/build/build.mjs\0gone.txt\0new.txt\0new.txt\0" });
+  const files = J.gitSyncFiles("/r", run, (p) => !p.endsWith("gone.txt"));
+  assert.deepStrictEqual(files, ["frontend/design/build/build.mjs", "new.txt"]);
+  assert.strictEqual(J.gitSyncFiles("/r", () => ({ status: 128 })), null);
+});
+
+test("syncExcludes: 실제 git 저장소에서 추적 중인 build 폴더는 빠지지 않는다", () => {
+  const { execFileSync } = require("child_process");
+  const os = require("os"); const fs = require("fs"); const path = require("path");
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "sync-"));
+  const w = (p, t) => { fs.mkdirSync(path.dirname(path.join(d, p)), { recursive: true }); fs.writeFileSync(path.join(d, p), t); };
+  w(".gitignore", "build/\ntarget/\n!frontend/design/build/\n");
+  w("frontend/design/build/build.mjs", "x"); w("electron/build/installer.nsh", "x");
+  execFileSync("git", ["init", "-q", d]); execFileSync("git", ["-C", d, "add", "-f", "."]);
+  w("build/out.bin", "x"); w("target/app.jar", "x"); w("electron/build/tmp.log", "x");
+  const ex = J.syncExcludes(d);
+  assert.ok(ex.includes("/build/") && ex.includes("/target/") && ex.includes("/electron/build/tmp.log"), ex.join(" "));
+  assert.ok(!ex.some((x) => /design\/build|^\/electron\/build\/?$/.test(x)), ex.join(" "));
+  const files = J.gitSyncFiles(d);
+  assert.ok(files.includes("frontend/design/build/build.mjs") && files.includes("electron/build/installer.nsh"));
+  assert.ok(!files.includes("target/app.jar"));
+});
