@@ -147,8 +147,10 @@ for OR in "${R_OWNER[@]}"; do
   # 개별 PR 모드면 그 repo 만 처리
   [[ -n "${REVIEW_ONLY_OWNER}" && "${OR}" != "${REVIEW_ONLY_OWNER}" ]] && continue
   # 이 이슈의 '열린' PR 목록(draft 제외). 개별 모드가 아니면 봇 author 만.
-  PRS_JSON="$(gh pr list --repo "${OR}" --search "${ISSUE_KEY}" --state open --json number,url,isDraft,headRefName,author 2>/dev/null || echo '[]')"
-  NUMS="$(printf '%s' "${PRS_JSON}" | BOT_LOGIN="${BOT_LOGIN}" ONLY_NUM="${REVIEW_ONLY_NUM}" node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const bot=process.env.BOT_LOGIN||"",only=process.env.ONLY_NUM||"";JSON.parse(d).filter(p=>!p.isDraft).filter(p=>only?String(p.number)===only:(!bot||(p.author&&p.author.login)===bot)).forEach(p=>console.log(p.number))}catch{}})')"
+  # --search 는 PR 본문까지 훑어, 본문에 이 키를 언급한 다른 카드의 PR 도 섞인다(AML-828 → #761) —
+  # 대상 PR 을 지정받지 않았으면 head 브랜치나 제목에 키가 있는 PR 만 이 카드의 것으로 본다.
+  PRS_JSON="$(gh pr list --repo "${OR}" --search "${ISSUE_KEY}" --state open --json number,url,isDraft,headRefName,title,author 2>/dev/null || echo '[]')"
+  NUMS="$(printf '%s' "${PRS_JSON}" | BOT_LOGIN="${BOT_LOGIN}" ONLY_NUM="${REVIEW_ONLY_NUM}" CARD_KEY="${ISSUE_KEY}" node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const bot=process.env.BOT_LOGIN||"",only=process.env.ONLY_NUM||"";const k=String(process.env.CARD_KEY||"").toUpperCase(),own=p=>!k||String(p.headRefName||"").toUpperCase().includes(k)||String(p.title||"").toUpperCase().includes(k);JSON.parse(d).filter(p=>!p.isDraft).filter(p=>only?String(p.number)===only:(own(p)&&(!bot||(p.author&&p.author.login)===bot))).forEach(p=>console.log(p.number))}catch{}})')"
   [[ -z "${NUMS}" ]] && continue
 
   while IFS= read -r N; do
