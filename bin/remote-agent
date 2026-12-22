@@ -16,6 +16,7 @@ const STATE = path.join(ROOT, "repos", ".state", "devices");
 const { sshArgs } = require(path.join(ROOT, "dashboard", "devices.js"));
 const { readSecrets } = require(path.join(ROOT, "dashboard", "device-agent.js"));
 const { SYNC_EXCLUDES } = require(path.join(ROOT, "dashboard", "device-jobs.js"));
+const { collectDeviceAuth, deviceNote, needsMain } = require(path.join(ROOT, "dashboard", "device-auth.js"));
 
 const PRE_FAIL = 98;
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -34,6 +35,7 @@ function parse(argv) {
     else if (a === "--key") o.key = v();
     else if (a === "--base") o.base = path.resolve(v());
     else if (a === "--dirs") o.dirs = String(v() || "").split("\n").map((x) => x.trim()).filter(Boolean);
+    else if (a === "--check-auth") o.check = true;
   }
   return o;
 }
@@ -54,6 +56,7 @@ function rsync(args) {
 
 async function main() {
   const o = parse(process.argv.slice(2));
+  if (o.check) return checkAuth(o);
   if (!o.device || !o.key || !o.base) { say("--device · --key · --base 가 필요합니다"); process.exit(2); }
   const d = loadDevice(o.device);
   if (!d) { say(`기기 ${o.device} 를 찾을 수 없습니다`); process.exit(PRE_FAIL); }
@@ -61,8 +64,9 @@ async function main() {
   if (!token) { say("기기용 Claude 토큰이 등록되지 않았습니다"); process.exit(PRE_FAIL); }
   // 기기 작업이 쓰는 인증은 실행할 때마다 메인에서 모아 넘긴다. 필수 항목이 메인에도 없으면 기기에서 돌리지 않는다
   // (기기 에이전트가 빈 토큰으로 끝까지 일하고 '사람 작업 대기'로 멈추던 AML-830 · 832 · 833) — 98 로 끝내 메인에서 다시 돈다.
-  const auth = deviceAuth();
-  if (auth.missing.length) { say(`메인에 필수 인증 정보가 없어 기기에서 돌리지 않습니다: ${auth.missing.join(", ")}`); process.exit(PRE_FAIL); }
+  const auth = await collectDeviceAuth();
+  for (const u of auth.unavailable) say(`인증 ${u.label}: ${u.why} — 기기로 넘기지 않음. 갱신: ${u.renew}`);
+  if (auth.missing.length) { say(`메인에 쓸 수 있는 필수 인증이 없어 기기에서 돌리지 않습니다: ${auth.missing.join(", ")}`); process.exit(PRE_FAIL); }
   const ssh = sshArgs(d, path.join(STATE, "known_hosts"));
   const sshCmd = ["ssh", ...ssh.slice(0, -1)].map(shq).join(" ");
   const target = ssh[ssh.length - 1];
@@ -94,10 +98,12 @@ async function main() {
     CLAUDE_CODE_ARTIFACT: process.env.CLAUDE_CODE_ARTIFACT || "0",
     AW_KEY: o.key, AW_ON_DEVICE: "1",
   };
-  say(`인증 전달: ${auth.sent.join(", ")}${auth.skipped.length ? ` · 메인에 없어 넘기지 않음: ${auth.skipped.join(", ")}` : ""}`);
+  say(`인증 전달: ${auth.sent.join(", ")}${auth.skipped.length ? ` · 메인에 없음: ${auth.skipped.join(", ")}` : ""}${auth.expired.length ? ` · 만료로 넘기지 않음: ${auth.expired.join(", ")}` : ""}`);
   const mark = `AW_PROMPT_${crypto.randomBytes(6).toString("hex")}`;
   const local = o.base.replace(/\/$/, "");
-  const remotePrompt = prompt.split(local).join(rbase);
+  const remotePrompt = prompt.split(local).join(rbase).replace(/\n*$/, "") + deviceNote(auth) + "\n";
+  // 넘긴 인증으로 쓸 도구(지금은 Figma) — 설정에는 값 없이 환경 변수 이름만, 실행 인자로만 붙인다.
+  const extra = auth.mcpConfig ? ["--mcp-config", JSON.stringify(auth.mcpConfig)] : [];
   // 비밀은 표준입력 스크립트로만 넘긴다(기기 ps · 디스크에 남지 않게). 프롬프트 파일에는 비밀이 없다.
   const script = [
     'export PATH="$HOME/.local/bin:$HOME/autopilot-worker/tools/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; [ -f "$HOME/autopilot-worker/tools/env.sh" ] && . "$HOME/autopilot-worker/tools/env.sh"',
@@ -105,11 +111,18 @@ async function main() {
     `mkdir -p ${shq(rbase)} && cd ${shq(rbase)} || exit ${PRE_FAIL}`,
     `cat > ../.prompt <<'${mark}'`, remotePrompt.replace(/\n?$/, "\n") + mark,
     `echo $$ > ../.aw-agent.pid`,
-    `exec /bin/bash -c 'exec claude "$@" < ../.prompt' aw-job:agent/${o.key}/${jobId} ${o.args.map(shq).join(" ")}`,
+    `exec /bin/bash -c 'exec claude "$@" < ../.prompt' aw-job:agent/${o.key}/${jobId} ${[...o.args, ...extra].map(shq).join(" ")}`,
     "",
   ].join("\n");
 
-  const child = spawn("ssh", [...ssh.slice(0, -1), "-T", target, "bash -s"], { stdio: ["pipe", "inherit", "inherit"] });
+  const child = spawn("ssh", [...ssh.slice(0, -1), "-T", target, "bash -s"], { stdio: ["pipe", "pipe", "inherit"] });
+  // 출력은 그대로 흘려보내되, 마지막 결과에 메인 이관 표시가 있으면 98 로 끝내 메인에서 다시 돌게 한다.
+  let buf = "", toMain = "";
+  child.stdout.on("data", (c) => {
+    process.stdout.write(c);
+    buf += c.toString("utf8");
+    let i; while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); toMain = needsMain(line) || toMain; }
+  });
   let stopping = false;
   const stopRemote = () => {
     if (stopping) return; stopping = true;
@@ -118,6 +131,7 @@ async function main() {
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => { stopRemote(); child.kill("SIGTERM"); });
   child.stdin.end(script);
   const code = await new Promise((r) => child.on("close", (c) => r(c == null ? 1 : c)));
+  if (buf) toMain = needsMain(buf) || toMain;
 
   // 결과 되돌리기 — 커밋 · 브랜치 · 요약 파일. 무거운 산출물은 양쪽 모두 건드리지 않는다.
   try {
@@ -128,40 +142,36 @@ async function main() {
     rsync(["-az", "--exclude", `${o.key}.lock`, "--include", `${o.key}.*`, "--include", `${o.key}.*/**`, "--exclude", "*", "-e", sshCmd, `${target}:${rbase}/.state/`, `${path.join(o.base, ".state")}/`]);
   } catch (e) { say(`결과 되돌리기 실패: ${e.message}`); }
   say(`기기 실행 종료(코드 ${code}) · ${Math.round((Date.now() - t0) / 1000)}초`);
+  if (toMain) { say(`기기에 없는 인증이 필요해 메인 디바이스로 넘김: ${toMain}`); process.exit(PRE_FAIL); }
   process.exit(code);
 }
 
-// 기기에 넘길 인증 — 이름만 보고(값은 어디에도 남기지 않음) 빈 값은 export 하지 않는다. 빈 값을 export 하면
-// 기기 env.sh 가 잡아 둔 값까지 덮어 써 인증이 사라진다.
-// GitHub: 러너 환경 GH_TOKEN · GITHUB_TOKEN → 없으면 메인 gh 로그인(활성 계정). https push 는 자격 증명 도우미 환경 변수로.
-// Atlassian: 대시보드가 러너에 넣어 준 ATLASSIAN_EMAIL · ATLASSIAN_TOKEN · JIRA_SITE · JIRA_CLOUD_ID.
-// ANTHROPIC_API_KEY 는 넘기지 않는다 — 기기 claude 가 OAuth 토큰 대신 API 키 과금으로 돈다.
-const DEVICE_AUTH_REQUIRED = ["GH_TOKEN"];
-const DEVICE_AUTH_PASS = ["ATLASSIAN_EMAIL", "ATLASSIAN_TOKEN", "JIRA_SITE", "JIRA_CLOUD_ID"];
-function deviceAuth(penv = process.env, ghToken = ghAuthToken) {
-  const env = {};
-  const gh = penv.GH_TOKEN || penv.GITHUB_TOKEN || ghToken();
-  if (gh) {
-    Object.assign(env, {
-      GH_TOKEN: gh, GITHUB_TOKEN: gh,
-      GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "credential.https://github.com.helper", GIT_CONFIG_VALUE_0: "",
-      GIT_CONFIG_KEY_1: "credential.https://github.com.helper", GIT_CONFIG_VALUE_1: "!f() { echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f",
-    });
-  }
-  for (const k of DEVICE_AUTH_PASS) if (penv[k]) env[k] = penv[k];
-  const names = ["GH_TOKEN", "GITHUB_TOKEN", ...DEVICE_AUTH_PASS];
-  return {
-    env,
-    sent: names.filter((k) => env[k]),
-    skipped: names.filter((k) => !env[k] && !DEVICE_AUTH_REQUIRED.includes(k) && k !== "GITHUB_TOKEN"),
-    missing: DEVICE_AUTH_REQUIRED.filter((k) => !env[k]),
-  };
-}
-
-function ghAuthToken() {
-  const r = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { encoding: "utf8", timeout: 15000 });
-  return r.status === 0 ? (r.stdout || "").trim() : "";
+// 점검 — 실제 실행과 같은 SSH · 환경 변수 전달로 기기에서 항목 이름이 도착했는지, 대표 항목이 실제로 조회되는지 본다.
+// 출력은 이름 · HTTP 코드만. remote-agent --check-auth --device <id> [--figma <파일키>:<노드>]
+async function checkAuth(o) {
+  const d = loadDevice(o.device);
+  if (!d) { say(`기기 ${o.device} 를 찾을 수 없습니다`); process.exit(2); }
+  const auth = await collectDeviceAuth();
+  say(`메인에서 모음: ${auth.sent.join(", ") || "없음"}`);
+  for (const u of auth.unavailable) say(`인증 ${u.label}: ${u.why} — 넘기지 않음. 갱신: ${u.renew}`);
+  const fig = process.env.AW_CHECK_FIGMA || "";
+  const names = auth.sent;
+  const probe = [
+    'export PATH="$HOME/.local/bin:$HOME/autopilot-worker/tools/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; [ -f "$HOME/autopilot-worker/tools/env.sh" ] && . "$HOME/autopilot-worker/tools/env.sh"',
+    ...Object.entries(auth.env).map(([k, v]) => `export ${k}=${shq(v)}`),
+    `for n in ${names.join(" ")}; do v="\${!n:-}"; [ -n "$v" ] && echo "도착: $n" || echo "없음: $n"; done`,
+    'code() { curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$@"; }',
+    '[ -n "${GH_TOKEN:-}" ] && echo "GitHub gh api user: $(gh api user -q .login >/dev/null 2>&1 && echo 성공 || echo 실패)"',
+    '[ -n "${ATLASSIAN_TOKEN:-}" ] && echo "Jira /myself: HTTP $(code -u "$ATLASSIAN_EMAIL:$ATLASSIAN_TOKEN" "https://$JIRA_SITE/rest/api/3/myself")"',
+    fig ? `[ -n "\${FIGMA_API_KEY:-}" ] && echo "Figma 노드: HTTP $(code -H "X-Figma-Token: $FIGMA_API_KEY" "https://api.figma.com/v1/files/${fig.split(":")[0]}/nodes?ids=${fig.split(":").slice(1).join(":")}")"` : "",
+    'echo "기기 디스크 확인: $(grep -lE "GH_TOKEN=|ATLASSIAN_TOKEN=|FIGMA_API_KEY=" "$HOME/autopilot-worker/tools/env.sh" 2>/dev/null || echo 저장된 인증 없음)"',
+    "",
+  ].join("\n");
+  const ssh = sshArgs(d, path.join(STATE, "known_hosts"));
+  const r = spawnSync("ssh", [...ssh.slice(0, -1), "-T", ssh[ssh.length - 1], "bash -s"], { input: probe, encoding: "utf8", timeout: 60000 });
+  process.stdout.write(r.stdout || "");
+  if (r.status !== 0) say(`점검 종료 코드 ${r.status}: ${(r.stderr || "").trim().split("\n").slice(-1)[0] || ""}`);
 }
 
 if (require.main === module) main().catch((e) => { say(e.message); process.exit(PRE_FAIL); });
-module.exports = { deviceAuth };
+module.exports = { checkAuth };

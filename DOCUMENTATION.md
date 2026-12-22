@@ -1157,8 +1157,21 @@ claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사�
   - **에이전트를 기기에서(macOS · Linux):** 기기의 「에이전트 실행」을 켜 두고 준비가 끝나면, 그 기기에 배정된 카드는 build 계열(build · 리뷰 반영 · CI 수정 · 충돌 해소) claude 까지 기기에서 돕니다 — 코드 수정 · 빌드 · 테스트 · 커밋 · push · PR. 상태 관리 · 대시보드 · Jira 탐지 · 작업 폴더 준비는 메인 디바이스에 남습니다.
     - **흐름:** `run-jira-agent.sh` 가 배정 응답의 `agent:true` 를 보고 `engine_exec_remote`(`lib-engine.sh`) → `bin/remote-agent` 를 부릅니다. remote-agent 는 카드 repo 폴더(`.git` 포함, `node_modules` · 빌드 결과 제외)와 카드 상태 파일(`repos/.state/<KEY>.*` — 요약 · 첨부)을 기기 `~/autopilot-worker/agent/<KEY>/repos/` 로 rsync 하고, 프롬프트 속 메인 작업 경로를 기기 경로로 바꿔 `claude -p … --output-format stream-json` 을 기기에서 돌립니다. 출력은 SSH 로 그대로 흘러와 메인의 렌더러 · 에이전트 로그에 쌓이고, 끝나면 폴더 · 상태 파일을 메인으로 되가져와 리뷰 · CI 루프가 그대로 이어집니다. 기기 프로세스에는 `aw-job:agent/<KEY>/…` 태그가 붙어 부하 패널에 카드별로 묶이고, 러너가 멈추면 기기 쪽 claude 도 멈춥니다.
     - **자격 증명:** 메인 디바이스에만 둡니다. Claude 는 메인 로그인(OAuth 갱신 토큰)과 충돌하지 않도록 `claude setup-token` 으로 만든 무인 실행용 토큰을 실행 장비 화면 「에이전트를 기기에서」에 넣어 `repos/.state/devices/agent-secrets.json`(0600)에 저장합니다. GitHub · Jira 인증과 함께 실행할 때마다 표준입력 스크립트의 환경 변수로만 넘겨, 기기 디스크 · 프로세스 인자에 남지 않습니다.
-    - **기기로 넘기는 인증(`bin/remote-agent` `deviceAuth`):** 실행 시점에 메인에서 모읍니다. `GH_TOKEN` · `GITHUB_TOKEN`(러너 환경 → 없으면 메인 `gh auth token` 의 활성 계정, https push 는 git 자격 증명 도우미 환경 변수 `GIT_CONFIG_*` 로), `ATLASSIAN_EMAIL` · `ATLASSIAN_TOKEN` · `JIRA_SITE` · `JIRA_CLOUD_ID`(대시보드가 러너에 넣은 값). **빈 값은 export 하지 않습니다** — 빈 값을 export 하면 먼저 읽은 기기 `env.sh` 값까지 덮어 써 인증이 사라졌습니다. `ANTHROPIC_API_KEY` 는 넘기지 않습니다(기기 claude 는 `claude setup-token` OAuth 토큰으로 돈다). 실행 로그에는 넘긴 항목 **이름만** 남깁니다(`인증 전달: …`).
-    - **필수 인증이 메인에도 없을 때:** 필수 항목(`GH_TOKEN`)을 메인에서도 못 얻으면 기기에서 돌리지 않고 종료 코드 98 로 끝내, 러너가 메인 디바이스에서 다시 돌립니다. 예전에는 기기 에이전트가 빈 토큰으로 구현을 끝낸 뒤 push 에서 막혀 '사람 작업 대기'로 멈췄습니다(AML-830 · 832 · 833, 2026-12-21). 기기 에이전트 안내문도 '토큰이 비어 push 가 안 되면 사람 대기 대신 실패로 끝내라(다시 돌 때 새로 받는다)'로 바뀌었습니다.
+    - **기기로 넘기는 인증(`dashboard/device-auth.js` `collectDeviceAuth`, `bin/remote-agent` 가 부름):** 실행할 때마다 메인에서 모아 표준입력 스크립트의 환경 변수로만 넘깁니다. 기기 디스크 · 프로세스 인자 · 로그에 값이 남지 않고, 로그에는 **항목 이름만** 남깁니다(`인증 전달: …` · `만료로 넘기지 않음: …`). 새 인증을 넘기려면 `ITEMS` 에 항목(이름 · 환경 변수 · 출처 · 확인 요청 · 갱신 방법)을 더합니다.
+
+      | 항목 | 환경 변수 | 메인 출처(앞에서부터) | 확인 | 필수 |
+      |---|---|---|---|---|
+      | GitHub | `GH_TOKEN` · `GITHUB_TOKEN`(+ https push 용 `GIT_CONFIG_*` 자격 증명 도우미) | 러너 환경(대시보드 GitHub 토큰) → 메인 `gh auth token`(활성 계정) | `GET api.github.com/user` | 예 |
+      | Jira | `ATLASSIAN_EMAIL` · `ATLASSIAN_TOKEN` · `JIRA_SITE` · `JIRA_CLOUD_ID` | 대시보드 설정(러너 환경) | `GET /rest/api/3/myself` | 아니요 |
+      | Figma | `FIGMA_API_KEY`(+ 기기 claude 에 `--mcp-config` 로 `figma-developer-mcp`, 설정에 값 없음) | 러너 환경 `FIGMA_API_KEY` · `FIGMA_ACCESS_TOKEN` · `FIGMA_TOKEN` → 메인 `~/.mcp.json` · `~/.claude.json` 의 `figma-developer-mcp` 키 | `GET api.figma.com/v1/me` | 아니요 |
+
+      - **빈 값 · 만료된 값은 넘기지 않습니다.** 빈 값을 export 하면 먼저 읽은 기기 `env.sh` 값까지 덮어 써 인증이 사라졌습니다. 확인 요청이 401 · 403 이면 그 값을 버리고 다음 출처를 보며, 모두 거절되면 「만료」로 넘기지 않고 로그에 갱신 방법을 남깁니다. 네트워크 오류로 확인을 못 하면 그대로 넘깁니다.
+      - **넘기지 않는 것:** `ANTHROPIC_API_KEY`(기기 claude 가 API 키 과금으로 돈다 — 기기용 Claude 토큰을 쓴다), 메인 claude.ai 로그인 OAuth(메인 세션 전용, 갱신 토큰이 바뀌면 메인 로그인이 끊김), claude.ai 커넥터(Figma · Atlassian · Slack — 토큰이 claude.ai 서버에 있어 꺼낼 수 없고 무인 실행 토큰에는 커넥터가 붙지 않음 → 같은 서비스의 API 토큰을 넘김), Claude Code MCP OAuth(키체인 `mcpOAuth`, 갱신 토큰 회전), `OPENAI_API_KEY` · `GEMINI_API_KEY`(기기 에이전트는 claude 만), Slack 웹훅 · 앱 토큰 · Sentry 토큰(메인 루프 전용). 목록은 `device-auth.js` `NEVER`.
+      - **점검:** `node bin/remote-agent --check-auth --device <기기 id>`(러너 환경 그대로, `AW_CHECK_FIGMA=<파일키>:<노드>` 를 주면 Figma 노드도) — 실제 실행과 같은 SSH · 전달로 기기에서 항목 이름 도착 여부, `gh api user` · Jira `/myself` · Figma 노드 HTTP 코드, 기기 `env.sh` 에 인증이 저장돼 있지 않은지만 출력합니다.
+    - **인증이 메인에도 없거나 만료됐을 때 — 사람 대기로 멈추지 않음:**
+      - 필수 항목(`GH_TOKEN`)을 메인에서도 못 얻으면 기기에서 돌리지 않고 종료 코드 98 로 끝내, 러너가 메인 디바이스에서 다시 돌립니다. 예전에는 기기 에이전트가 빈 토큰으로 구현을 끝낸 뒤 push 에서 막혀 '사람 작업 대기'로 멈췄습니다(AML-830 · 832 · 833, 2026-12-21).
+      - 선택 항목(Jira · Figma)이 없으면 기기 지시문 끝에 「이 기기에서 못 씀: Figma(만료 · 거절됨)」 안내가 붙습니다. 에이전트가 그 인증이 꼭 필요하면 사람 대기 대신 마지막 줄에 `NEEDS_MAIN_DEVICE: <항목>` 을 쓰고 끝내고, remote-agent 가 결과 이벤트(`type:result`)에서 이 줄을 보면 98 로 끝내 메인에서 다시 돕니다(메인에는 claude.ai 커넥터가 있음). AML-843 은 기기에서 Figma 를 못 읽어 사람 대기로 두 번 멈췄다가 메인에서 돌 때 풀렸습니다(2026-12-22).
+      - 갱신 방법은 실행 로그(`인증 <항목>: … 갱신: …`)에 남습니다. GitHub: 메인 `gh auth login` 또는 대시보드 GitHub 토큰. Jira: id.atlassian.com API 토큰 → 대시보드 「Atlassian 토큰」. Figma: Settings → Security → Personal access tokens(File content: Read) → 메인 `FIGMA_API_KEY` 또는 `~/.mcp.json` figma 의 `--figma-api-key`.
     - **준비:** 기기 카드 「에이전트 실행 → 준비」가 claude(`npm i -g @anthropic-ai/claude-code`) · gh 를 설치하고, 메인 디바이스 `~/.claude/settings.json` 의 권한 · 자동 모드 설정과 전역 `~/.claude/CLAUDE.md` 를 기기에 복사합니다(훅 · 플러그인 · 상태 줄은 로컬 경로라 뺌). 토큰이 있으면 짧은 claude 실행으로 확인합니다. 준비 조건: 에이전트 실행 켜짐 · macOS/Linux · `tool:claude` · `tool:gh` · `tool:git` · 토큰 등록.
     - **대체:** 기기 연결 · 동기화 · 토큰 문제로 시작하지 못하면(`remote-agent` 종료 코드 98) 같은 카드를 메인 디바이스에서 돌리고 빌드 · 테스트만 `remote-run` 으로 기기에 보냅니다. Atlassian MCP 가 기기에 없으면 에이전트는 Jira REST(환경 변수 토큰)로 같은 일을 합니다.
   - **기기의 새 작업 수락(기기 스스로 판단):** 배정 직전, 고른 기기에 SSH 로 수락 정책을 `~/<workDir>/accept.json` 으로 쓰고 기기에서 판단 스크립트를 돌려 `ACCEPT` / `REJECT <이유>` 를 받습니다(`dashboard/device-accept.js`, mac·Linux sh · Windows PowerShell). 거절하면 그 기기를 빼고 다음 후보에 묻고, 모두 거절하면 메인 디바이스에서 실행합니다. 이미 돌고 있는 작업은 끊지 않습니다.
@@ -1258,6 +1271,7 @@ loop-work/                     # (= 저장소 루트)
    ├─ project-toolchains.js    # 프로젝트 레포별 도구 분석 대기열 · toolchains 저장 · 합계
    ├─ device-setup.js          # 실행 장비 프로젝트별 설치(ssh) · 기록 · /api/devices/:id/setup
    ├─ device-accept.js    # 기기 스스로 새 작업 수락 판단 — 정책 정규화 · 기기 판단 스크립트(sh · PowerShell) · 결과 해석
+   ├─ device-auth.js      # 기기 에이전트에 넘길 인증 — 항목 목록 · 유효성 확인 · 넘기지 않는 항목 · 메인 이관 표시
    ├─ device-agent.js     # 에이전트를 기기에서 — 기기용 Claude 토큰 저장(0600) · 준비 판정 · 옮길 설정
    ├─ device-reservations.js   # 카드 → 실행 장비 예약(TTL) — 배정 때 잡고 실행이 끝나면 풂
    ├─ device-match.js          # 카드 조건(라벨 · REQUIRES: · 프로젝트 기본값) ↔ 기기 능력 맞추기 · /api/devices/pick 판단
