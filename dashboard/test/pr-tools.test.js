@@ -46,3 +46,17 @@ test("pr_head_sha: gh 가 준 sha 를 그대로, 실패하면 빈 문자열", ()
   const r = run(empty, `pr_head_sha o/r 1`);
   assert.equal(r.status, 0); assert.equal(r.stdout.trim(), "");
 });
+
+// 답에 언급된 다른 카드의 PR 을 자기 PR 로 잡지 않는다(AML-828 이 #761(AML-838) 에 리뷰 루프를 돌림).
+test("card_own_prs: 브랜치 · 제목에 카드 키가 있는 PR 만, 조회 실패는 남긴다", () => {
+  const dir = fakeGh(["feat/AML-838-epic-close release: 1.2.0 (AML-838)", "feat/aml-828-ip 접속 허용 IP", "", "x"]);
+  const r = run(dir, `printf '%s\\n' https://github.com/o/r/pull/761 https://github.com/o/r/pull/770 https://github.com/o/r/pull/771 | card_own_prs AML-828`);
+  assert.equal(r.status, 0);
+  assert.deepEqual(r.stdout.trim().split("\n"), ["https://github.com/o/r/pull/770", "https://github.com/o/r/pull/771"]);
+  assert.match(r.stderr, /다른 카드의 PR 이라 결과에서 뺌: https:\/\/github.com\/o\/r\/pull\/761/);
+});
+
+test("run-jira-agent.sh: 새 PR 을 만드는 build 만 card_own_prs 로 거른다", () => {
+  const sh = fs.readFileSync(path.join(__dirname, "..", "..", "run-jira-agent.sh"), "utf8");
+  assert.match(sh, /"\$\{PHASE\}" == "build" && -z "\$\{REWORK:-\}" && -z "\$\{RESOLVE_CONFLICT:-\}" && -z "\$\{CI_FIX:-\}" \]\]; then\n\s+ALL_PRS="\$\(card_own_prs "\$\{ISSUE_KEY\}"/);
+});

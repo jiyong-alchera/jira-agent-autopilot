@@ -663,6 +663,11 @@ PR_URL=""; BRANCH_OUT=""; ALL_PRS=""; RESULT="failed"
 if [[ "${CLAUDE_OK}" -eq 0 ]]; then
   # 멀티 repo: 생성된 '모든' PR URL 수집(중복 제거, 순서 보존). 첫 번째를 대표로 사용(결과 판정·Slack).
   ALL_PRS="$(grep -oE 'https://github\.com/[^ )]+/pull/[0-9]+' "${CLAUDE_OUT}" | awk '!seen[$0]++' || true)"
+  # 새 PR 을 만드는 build 는 이 카드의 PR 만 결과로 본다(답에 언급된 다른 카드 PR 제외).
+  # rework · 충돌 해소 · CI 수정은 대상 PR 이 정해져 있어 그대로 둔다.
+  if [[ -n "${ALL_PRS}" && "${PHASE}" == "build" && -z "${REWORK:-}" && -z "${RESOLVE_CONFLICT:-}" && -z "${CI_FIX:-}" ]]; then
+    ALL_PRS="$(card_own_prs "${ISSUE_KEY}" <<< "${ALL_PRS}" || true)"
+  fi
   PR_URL="${ALL_PRS%%$'\n'*}"   # 첫 줄(대표 PR) — 순수 bash(파이프 SIGPIPE 회피)
   # 충돌 해소는 답이 아니라 PR 상태로 판정한다 — 해소 · 푸시를 끝내고도 마지막 답이 엉뚱한 알림 설명으로
   # 끝나 PR 주소가 빠지면 '미완료'로 몰려 에픽이 멈췄다(EKYB-1311).

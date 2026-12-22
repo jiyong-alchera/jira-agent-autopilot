@@ -23,3 +23,16 @@ pr_conflict_resolved() {
   done
   return 1
 }
+
+# 에이전트 답에서 모은 PR 주소(표준입력, 한 줄에 하나) 중 이 카드의 PR 만 — head 브랜치나 제목에 카드 키가 있는 것.
+# 답이 다른 카드의 PR 을 언급하기만 해도 그 PR 을 자기 PR 로 잡아 남의 PR 에 리뷰 루프를 돌렸다(AML-828 → #761).
+# 조회에 실패한 주소는 남긴다(일시 오류로 진짜 PR 을 잃지 않게).
+card_own_prs() {
+  local key="$1" url info
+  while IFS= read -r url; do
+    [[ -z "${url}" ]] && continue
+    info="$(gh pr view "${url}" --json headRefName,title --jq '.headRefName + " " + .title' 2>/dev/null)" || { echo "${url}"; continue; }
+    [[ -z "${info}" ]] && { echo "${url}"; continue; }
+    if grep -qiF -- "${key}" <<< "${info}"; then echo "${url}"; else echo ">> [${key}] 다른 카드의 PR 이라 결과에서 뺌: ${url} (${info})" >&2; fi
+  done
+}
