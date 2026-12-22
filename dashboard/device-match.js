@@ -28,8 +28,8 @@ function uniq(a) { return [...new Set(a.filter(Boolean))]; }
 function parseRequires(text) {
   const lines = String(text || "").split(/\r?\n/).map((l) => l.replace(/^[\s>*`-]+/, "")).filter((l) => /^REQUIRES\s*:/i.test(l));
   if (!lines.length) return null;
-  const v = lines[lines.length - 1].replace(/^REQUIRES\s*:/i, "").trim();
-  if (!v || /^(none|없음|-)$/i.test(v)) return [];
+  const v = lines[lines.length - 1].replace(/^REQUIRES\s*:/i, "").replace(/[*`]+/g, "").replace(/[(（][^)）]*[)）]?/g, " ").trim();
+  if (!v || /^(none|없음|-)(?=$|[\s,.;:—–])/i.test(v)) return [];
   return uniq(v.split(/[,\s]+/).map(normToken));
 }
 

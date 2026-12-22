@@ -67,3 +67,10 @@ test("pickDevice: needs(레포 도구) 를 못 갖춘 기기는 고르지 않음
   assert.strictEqual(D.pickDevice(devs, { requires: ["os=mac"], needs: ["tool:docker"] }).device, null);
   assert.strictEqual(D.pickDevice(devs, { requires: ["os=mac"], needs: ["tool:node"] }).device.id, "a");
 });
+
+test("parseRequires: none 뒤 설명 · 굵게 표시 · 괄호 설명은 조건이 아니다", () => {
+  assert.deepStrictEqual(M.parseRequires("- **REQUIRES:** none (macOS 메인 기기에서 `mvn`과 Vitest로 확인할 수 있습니다.)"), []);
+  assert.deepStrictEqual(M.parseRequires("REQUIRES: 없음 — 어디서든 됨"), []);
+  assert.deepStrictEqual(M.parseRequires("REQUIRES: os=windows (Electron 설치본 확인)"), ["os=windows"]);
+  assert.deepStrictEqual(M.parseRequires("REQUIRES: nonexistent-tool"), ["nonexistent-tool"]);
+});

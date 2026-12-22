@@ -1156,7 +1156,7 @@ claude 에이전트는 이 맥에서 지금처럼 돌고, 카드에 맞는 사�
   - **제약:** `src` 는 이 맥 `repos/` 아래 폴더만, 카드 키는 `ABC-123` 형식만 받습니다. 기기마다 동시 실행은 `maxJobs`(기본 1), 같은 카드는 한 번에 하나.
   - **기록:** `repos/.state/devices/jobs.json`(최근 200건). 서버가 재시작되면 실행 중이던 기록은 「결과 모름(lost)」으로 바뀝니다.
 - **카드별 기기 배정:** build 계열 실행 직전에 `run-jira-agent.sh` 가 `POST /api/devices/pick` 을 부릅니다.
-  - **조건(합쳐짐):** Jira 라벨 `worker-os:windows|linux|mac` · `worker-arch:x64|arm64` · `worker-gpu` · `worker-tool:<도구>` · `worker:<기기 라벨>`, plan 이 출력한 `REQUIRES: os=windows, gpu`(plan 은 이 맥이 아닌 환경이 꼭 필요할 때만 쓰고, 아니면 `REQUIRES: none`), 프로젝트 설정 「기본 기기 조건」. 카드에 `worker-local` 을 붙이면 그 카드는 이 맥에서만 돕니다.
+  - **조건(합쳐짐):** Jira 라벨 `worker-os:windows|linux|mac` · `worker-arch:x64|arm64` · `worker-gpu` · `worker-tool:<도구>` · `worker:<기기 라벨>`, plan 이 출력한 `REQUIRES: os=windows, gpu`(plan 은 이 맥이 아닌 환경이 꼭 필요할 때만 쓰고, 아니면 `REQUIRES: none` — 뒤에 붙은 괄호 설명은 무시), 프로젝트 설정 「기본 기기 조건」. 카드에 `worker-local` 을 붙이면 그 카드는 이 맥에서만 돕니다.
   - **정책(프로젝트 설정 「실행 장비 사용」):** 카드 조건이 있을 때만(기본) · 맞는 기기가 있으면 늘 · 쓰지 않음.
   - **고르는 순서:** 조건을 모두 갖춘 켜진 기기 중 연결됨 · 바쁘지 않음 · 동시 실행 여유가 있는 것 → 조건에 없는 특수 능력(GPU · Windows · 사람이 붙인 라벨)이 적은 일반 기기 → 지금 원격 작업이 적은 기기.
   - **기기가 정해지면:** 에이전트 환경에 `AW_DEVICE` · `AW_KEY` · `AW_PHASE` 와 `bin/` 이 PATH 로 들어가고, 지시문에 「빌드 · 테스트는 `remote-run -- '<명령>'` 으로 그 기기에서, git · gh · Jira 는 이 맥에서, 기기 연결 실패면 이 맥에서 같은 검증 후 PR 본문에 기재, PR 검증 절에 `실행 장비: <이름>` 과 명령 · 결과」가 붙습니다. 실행 로그에 `>> [KEY] 실행 장비: <이름> — <사유>` 가 남습니다.
@@ -1335,6 +1335,7 @@ loop-work/                     # (= 저장소 루트)
 
 | 증상 | 원인 | 해결 |
 |------|------|------|
+| 서브 기기가 비어 있는데 카드가 「실행 장비: 없음 — 맞는 기기 없음 — none, tool:… 필요」로 메인 디바이스에서만 돈다 | plan 이 `REQUIRES: none (설명…)` 처럼 none 뒤에 설명을 붙이면 예전 해석기가 `none` 을 조건 이름으로 읽어, 그 능력을 가진 기기가 없다고 판정했다 | `parseRequires` 가 굵게 표시 · 괄호 설명을 걷어 내고, 맨 앞이 `none` · `없음` · `-` 이면 조건 없음으로 본다(2026-12-22). 대시보드 재시작 뒤 다음 build 부터 적용 |
 | 대시보드에서 work.env "불러오기" 안 됨 | 서버가 옛 코드로 실행 중 | 서버 재시작(`npm start`) + 브라우저 하드 리프레시 |
 | `claude: command not found` (루프 로그) | nohup 환경 PATH 문제/미설치 | `which claude` 확인, PATH 보정 또는 절대경로 |
 | 카드 조회 에러 | Atlassian 이메일/토큰 미설정 | 자격증명 입력 |
