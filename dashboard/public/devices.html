@@ -59,19 +59,26 @@
   .projsum .tag.ok { background: rgba(16,185,129,.15); color: #6ee7b7; }
   .projsum .tag.need { background: rgba(245,158,11,.12); color: #fcd34d; }
   .projsum .tag button { margin-left: 4px; padding: 1px 6px; font-size: 11px; }
-  .topnav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px 0 14px; }
-  .topnav a { font-size: 13px; font-weight: 600; padding: 4px 12px; border-radius: 8px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155; text-decoration: none; }
-  .topnav a:hover { background: #334155; }
-  .topnav a.on { background: #4f46e5; border-color: #4f46e5; color: #fff; }
-  .topnav .sep { width: 1px; height: 20px; background: #334155; margin: 0 4px; }
   /* 드롭다운 화살표를 테두리 안쪽 10px · 세로 가운데로 */
   select { -webkit-appearance:none; appearance:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 10px center; background-size:12px; padding:7px 32px 7px 10px; line-height:1.4; }
+  /* 상단 머리 — 대시보드(index.html)와 같은 크기 · 간격: 제목 32px 줄 + 12px, 탭 줄 + 8px, 설명 + 24px */
+  .pagehead { margin:0 0 24px; }
+  .pagehead h1 { font-size:24px; line-height:32px; font-weight:700; margin:0 0 12px; display:flex; align-items:center; gap:8px; }
+  .topnav { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:0 0 8px; }
+  .topnav a { font-size:14px; line-height:20px; font-weight:600; padding:4px 12px; border-radius:8px; background:#1e293b; color:#cbd5e1; border:1px solid #334155; text-decoration:none; }
+  .topnav a:hover { background:#334155; }
+  .topnav a.on { background:#4f46e5; border-color:#4f46e5; color:#fff; }
+  .topnav .sep { width:1px; height:20px; background:#334155; margin:0 4px; }
+  .pagehead .subtitle { color:#94a3b8; font-size:14px; line-height:20px; margin:0; }
 </style>
 </head>
 <body>
 <main>
-<h1>실행 장비</h1>
-<nav class="topnav"><a href="/">홈</a><a href="/#loops">루프 제어</a><a href="/#sentry">Sentry 자동 처리</a><a href="/#projects">프로젝트</a><a href="/#active">활성화된 작업</a><a href="/#history">처리 이력</a><a href="/#logs">실시간 로그</a><span class="sep"></span><a href="/console">콘솔</a><a class="on" href="/devices">실행 장비</a></nav>
+  <div class="pagehead">
+    <h1>실행 장비</h1>
+    <nav class="topnav"><a href="/">홈</a><a href="/#loops">루프 제어</a><a href="/#sentry">Sentry 자동 처리</a><a href="/#projects">프로젝트</a><a href="/#active">활성화된 작업</a><a href="/#single">단일 작업</a><a href="/#history">처리 이력</a><a href="/#logs">실시간 로그</a><span class="sep"></span><a href="/console">콘솔</a><a class="on" href="/devices">실행 장비</a></nav>
+    <p class="subtitle">SSH 로 빌드 · 테스트 · 에이전트 실행을 맡길 사내 기기와 그 부하 · 배정 작업입니다.</p>
+  </div>
 <p class="hint">오토파일럿이 SSH 키로 접속해 빌드·테스트를 돌릴 사내 기기입니다. 기기에는 로그인·토큰을 두지 않고, 비밀번호 인증은 쓰지 않습니다. 메인 디바이스의 공개키가 기기의 <code>~/.ssh/authorized_keys</code>(Windows 관리자 계정은 <code>C:\ProgramData\ssh\administrators_authorized_keys</code>)에 있어야 합니다. Windows 는 「선택적 기능」에서 OpenSSH 서버를 켜 두세요.</p>
 
 <h2>에이전트를 기기에서</h2>

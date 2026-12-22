@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Jira → Claude 자동화 대시보드</title>
+  <title>오토파일럿</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.6/babel.min.js"></script>
@@ -2797,6 +2797,18 @@ function SingleTask({ projects, flash }) {
   );
 }
 
+// 상단 제목 · 설명 — 탭마다 그 화면 이름으로. 콘솔 · 실행 장비 화면도 같은 머리 구조를 쓴다.
+const VIEW_TITLE = { home: "홈", loops: "루프 제어", sentry: "Sentry 자동 처리", projects: "프로젝트", active: "활성화된 작업", single: "단일 작업", history: "처리 이력", logs: "실시간 로그" };
+const VIEW_SUB = {
+  home: "진행 중인 에픽 · 오토파일럿 부하 · 에픽 연속 개발을 봅니다.",
+  loops: "plan · build · review 루프를 켜고 끄고, 한 번 바로 돌립니다.",
+  sentry: "Sentry 에러를 확인해 카드로 만들고 자동 처리하는 설정과 상태입니다.",
+  projects: "프로젝트별 설정과 카드 목록입니다. 루프는 한 주기마다 모든 활성 프로젝트를 순회합니다.",
+  active: "모든 프로젝트에서 완료 전인 카드를 모아 봅니다.",
+  single: "Jira 티켓 한 장을 골라 계획 · 개발 · 리뷰를 바로 실행하고 진행을 지켜봅니다.",
+  history: "모든 프로젝트의 카드 처리 결과 기록입니다.",
+  logs: "루프와 에픽 러너의 실행 로그를 실시간으로 봅니다.",
+};
 function App() {
   const [projects, setProjects] = useState(null);
   const [status, setStatus] = useState({ plan: { running: false }, build: { running: false }, review: { running: false } });
@@ -2844,6 +2856,7 @@ function App() {
   useEffect(() => { const f = () => setViewState(viewOf()); window.addEventListener("hashchange", f); return () => window.removeEventListener("hashchange", f); }, []);
   const setView = (v) => { if (location.hash.slice(1) !== v) location.hash = v; setViewState(v); window.scrollTo(0, 0); };
   const show = (v) => (view === v ? "" : "hidden");
+  useEffect(() => { document.title = `${VIEW_TITLE[view] || VIEW_TITLE.home} · 오토파일럿`; }, [view]);
   const jumpToCard = (projectId, key) => { setView("projects"); jumpNonce.current += 1; setJumpTo({ projectId, key, nonce: jumpNonce.current }); };
   const [epicJump, setEpicJump] = useState(null);  // 에픽 개요 → 연속 개발 패널 { projectId, key, card, nonce }
   const openEpic = (projectId, key, card) => { setView("home"); jumpNonce.current += 1; setEpicJump({ projectId, key, card: card || "", nonce: jumpNonce.current }); };
@@ -2889,23 +2902,23 @@ function App() {
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-8">
-      <h1 className="text-2xl font-bold mb-1 flex items-center gap-2">
-        Jira → Claude 자동화 대시보드
+      <h1 className="text-2xl leading-8 font-bold mb-3 flex items-center gap-2">
+        {VIEW_TITLE[view] || VIEW_TITLE.home}
         <button onClick={() => setInfoOpen(true)} title="설치 요소·리소스 안내"
           className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-700 hover:bg-indigo-600 text-slate-200 text-sm font-bold transition">i</button>
       </h1>
       <nav className="flex flex-wrap items-center gap-1.5 mb-2">
         {[["home", "홈"], ["loops", "루프 제어"], ["sentry", "Sentry 자동 처리"], ["projects", `프로젝트 ${projects.length}`], ["active", `활성화된 작업 ${active.length}`], ["single", "단일 작업"], ["history", "처리 이력"], ["logs", "실시간 로그"]].map(([v, label]) => (
           <button key={v} onClick={() => setView(v)} aria-current={view === v ? "page" : undefined}
-            className={`text-sm font-semibold px-3 py-1 rounded-lg transition ${view === v ? "bg-indigo-600 text-white" : "bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"}`}>{label}</button>
+            className={`text-sm leading-5 font-semibold px-3 py-1 rounded-lg border transition ${view === v ? "bg-indigo-600 border-indigo-600 text-white" : "bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700"}`}>{label}</button>
         ))}
         <span className="w-px h-5 bg-slate-700 mx-1" />
         <a href="/console" title="대화로 오토파일럿 제어"
-          className="text-sm font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">콘솔</a>
+          className="text-sm leading-5 font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">콘솔</a>
         <a href="/devices" title="SSH 로 빌드·테스트를 맡길 사내 기기"
-          className="text-sm font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">실행 장비</a>
+          className="text-sm leading-5 font-semibold px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">실행 장비</a>
       </nav>
-      <p className="text-slate-400 text-sm mb-6">여러 프로젝트를 동시에 운용합니다. 루프는 한 주기마다 모든 프로젝트를 순회합니다.</p>
+      <p className="text-slate-400 text-sm leading-5 mb-6">{VIEW_SUB[view] || VIEW_SUB.home}</p>
       {toast && <div className="fixed top-4 right-4 bg-indigo-600 px-4 py-2 rounded-lg text-sm shadow-lg z-50">{toast}</div>}
       {infoOpen && <InfoModal onClose={() => setInfoOpen(false)} />}
 

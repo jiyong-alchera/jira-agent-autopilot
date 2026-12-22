@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>오토파일럿 콘솔</title>
+<title>콘솔 · 오토파일럿</title>
 <style>
   /* 자동화 대시보드(Tailwind slate · indigo 다크 테마)와 같은 색 · 간격 */
   :root { --bg:#0b1020; --card:rgba(15,23,42,.7); --card2:#1e293b; --ink:#f1f5f9; --muted:#94a3b8; --line:#334155; --line2:#475569;
@@ -26,11 +26,6 @@
   button:hover:not(:disabled) { background:#475569; }
   button.primary { background:var(--accent); } button.primary:hover:not(:disabled) { background:var(--accent2); }
   button:disabled { opacity:.4; cursor:not-allowed; }
-  .topnav { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-  .topnav a { font-size:13px; font-weight:600; padding:4px 12px; border-radius:8px; background:#1e293b; color:#cbd5e1; border:1px solid #334155; text-decoration:none; }
-  .topnav a:hover { background:#334155; }
-  .topnav a.on { background:#4f46e5; border-color:#4f46e5; color:#fff; }
-  .topnav .sep { width:1px; height:20px; background:#334155; margin:0 4px; }
   .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   .grow { flex:1; }
   .hint { color:var(--muted); font-size:13px; }
@@ -55,12 +50,25 @@
   [hidden] { display:none !important; }
   /* 드롭다운 화살표를 테두리 안쪽 10px · 세로 가운데로 */
   select { -webkit-appearance:none; appearance:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%2394a3b8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 10px center; background-size:12px; padding:7px 32px 7px 10px; line-height:1.4; }
+  /* 상단 머리 — 대시보드(index.html)와 같은 크기 · 간격: 제목 32px 줄 + 12px, 탭 줄 + 8px, 설명 + 24px */
+  .pagehead { margin:0 0 24px; }
+  main > .pagehead { margin-bottom:10px; }   /* main 의 gap 14px 과 합쳐 24px */
+  .pagehead h1 { font-size:24px; line-height:32px; font-weight:700; margin:0 0 12px; display:flex; align-items:center; gap:8px; }
+  .topnav { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:0 0 8px; }
+  .topnav a { font-size:14px; line-height:20px; font-weight:600; padding:4px 12px; border-radius:8px; background:#1e293b; color:#cbd5e1; border:1px solid #334155; text-decoration:none; }
+  .topnav a:hover { background:#334155; }
+  .topnav a.on { background:#4f46e5; border-color:#4f46e5; color:#fff; }
+  .topnav .sep { width:1px; height:20px; background:#334155; margin:0 4px; }
+  .pagehead .subtitle { color:#94a3b8; font-size:14px; line-height:20px; margin:0; }
 </style>
 </head>
 <body>
 <main>
-  <h1>오토파일럿 콘솔</h1>
-  <nav class="topnav"><a href="/">홈</a><a href="/#loops">루프 제어</a><a href="/#sentry">Sentry 자동 처리</a><a href="/#projects">프로젝트</a><a href="/#active">활성화된 작업</a><a href="/#history">처리 이력</a><a href="/#logs">실시간 로그</a><span class="sep"></span><a class="on" href="/console">콘솔</a><a href="/devices">실행 장비</a></nav>
+  <div class="pagehead">
+    <h1>콘솔</h1>
+    <nav class="topnav"><a href="/">홈</a><a href="/#loops">루프 제어</a><a href="/#sentry">Sentry 자동 처리</a><a href="/#projects">프로젝트</a><a href="/#active">활성화된 작업</a><a href="/#single">단일 작업</a><a href="/#history">처리 이력</a><a href="/#logs">실시간 로그</a><span class="sep"></span><a class="on" href="/console">콘솔</a><a href="/devices">실행 장비</a></nav>
+    <p class="subtitle">이름과 비밀번호로 이어지는 대화로 오토파일럿에 묻고 지시합니다. 활성 프로젝트 레포 코드도 읽기 전용으로 참조합니다.</p>
+  </div>
   <header>
     <label for="console-session">이름</label>
     <select id="console-session" class="grow" aria-label="이름 선택"></select>
