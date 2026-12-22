@@ -1657,6 +1657,49 @@ function EpicRunsOverview({ onOpen, jiraUrlFor }) {
       ? <span className="inline-block text-[11px] px-1.5 py-0.5 rounded border border-emerald-500/50 bg-emerald-500/10 text-emerald-300" title="에이전트(코드 수정 · 빌드 · 테스트 · PR)까지 이 기기에서">🤖 {name}</span>
       : <span className="inline-block text-[11px] px-1.5 py-0.5 rounded border border-sky-500/50 bg-sky-500/10 text-sky-300" title="에이전트는 메인 디바이스, 빌드 · 테스트는 이 기기에서(remote-run)">🔧 {name}</span>;
   };
+  // 카드별 PR — 브랜치 · 제목에 그 카드 키가 있는 PR 만(strict). PR 조회는 gh 를 여러 번 부르므로 1분마다.
+  const [cardPrs, setCardPrs] = useState({});
+  const workerIds = (runs || []).flatMap((r) => (r.workers || []).map((w) => `${r.project}|${w.key}`)).join(",");
+  useEffect(() => {
+    if (!workerIds) return;
+    const f = async () => {
+      const out = {};
+      await Promise.all(workerIds.split(",").map(async (id) => {
+        const [project, key] = id.split("|");
+        const r = await api.get(`/api/cards/${key}/prs?approved=1&strict=1&project=${encodeURIComponent(project)}`);
+        if (r.ok) out[id] = r.prs || [];
+      }));
+      setCardPrs((prev) => ({ ...prev, ...out }));
+    };
+    f(); const t = setInterval(f, 60000); return () => clearInterval(t);
+  }, [workerIds]);
+  const prBadges = (project, key) => {
+    const prs = cardPrs[`${project}|${key}`];
+    if (!prs) return <span className="text-[11px] text-slate-600">PR …</span>;
+    if (!prs.length) return <span className="text-[11px] text-slate-500">PR 없음</span>;
+    const order = (p) => (p.state === "OPEN" ? 0 : p.state === "MERGED" ? 1 : 2);
+    const shown = [...prs].sort((a, b) => order(a) - order(b)).slice(0, 2);
+    const ci = { pass: ["✓", "text-emerald-300", "CI 통과"], fail: ["✗", "text-rose-300", "CI 실패"], pending: ["…", "text-amber-300", "CI 도는 중"], none: ["-", "text-slate-500", "CI 없음"] };
+    return (
+      <span className="inline-flex items-center gap-1.5 justify-end">
+        {shown.map((p) => {
+          const c = ci[p.ci] || ci.none;
+          const tip = `${p.repo} #${p.number} ${p.title}\n${p.state === "OPEN" ? `열림 · ${c[2]}${p.ciFailed && p.ciFailed.length ? `(${p.ciFailed.map((x) => x.name).join(", ")})` : ""} · ${p.approved ? "리뷰 승인" : "리뷰 미승인"}${p.mergeable === "CONFLICTING" ? " · base 충돌" : ""}` : p.state === "MERGED" ? "병합됨" : "닫힘"}`;
+          return (
+            <a key={`${p.owner}#${p.number}`} href={p.url} target="_blank" rel="noreferrer" title={tip} onClick={(e) => e.stopPropagation()}
+              className={`inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border hover:underline ${p.state === "MERGED" ? "border-violet-500/50 text-violet-300" : p.state === "OPEN" ? "border-slate-600 text-slate-200" : "border-slate-700 text-slate-500 line-through"}`}>
+              #{p.number}
+              {p.state === "OPEN" && <span className={c[1]}>CI{c[0]}</span>}
+              {p.state === "OPEN" && <span className={p.approved ? "text-emerald-300" : "text-slate-400"}>{p.approved ? "승인" : "미승인"}</span>}
+              {p.state === "OPEN" && p.mergeable === "CONFLICTING" && <span className="text-rose-300">충돌</span>}
+              {p.state === "MERGED" && <span>병합됨</span>}
+            </a>
+          );
+        })}
+        {prs.length > 2 && <span className="text-[11px] text-slate-500">+{prs.length - 2}</span>}
+      </span>
+    );
+  };
   // 멈춘 에픽 숨기기 — 브라우저별로 기억한다. 숨길 때의 updatedAt 과 달라지면(재개·재시도 등) 다시 보인다.
   const HIDE_KEY = "epicRunsHidden";
   const [hidden, setHidden] = useState(() => { try { return JSON.parse(localStorage.getItem(HIDE_KEY) || "{}"); } catch { return {}; } });
@@ -1713,6 +1756,7 @@ function EpicRunsOverview({ onOpen, jiraUrlFor }) {
                             <td className="py-1.5 w-8">{w.status === "failed" ? "⏸" : w.status === "stopped" ? "⏹" : w.status === "waiting" ? "⏳" : "▶"}</td>
                             <td className="w-28 font-mono text-indigo-400 truncate">{w.key}</td>
                             <td className="pr-3 truncate" title={w.summary}>{w.summary}</td>
+                            <td className="w-56 text-right whitespace-nowrap">{prBadges(r.project, w.key)}</td>
                             <td className="w-36 text-right whitespace-nowrap truncate">{deviceBadge(w)}</td>
                             <td className="w-56 text-right whitespace-nowrap">
                               <span className={`inline-block text-xs px-2 py-0.5 rounded-full border ${w.status === "running" ? "bg-indigo-500/15 text-indigo-200 border-indigo-500/40" : "bg-amber-500/15 text-amber-200 border-amber-500/50"}`}>
