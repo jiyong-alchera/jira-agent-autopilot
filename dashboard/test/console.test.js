@@ -117,9 +117,31 @@ test("hub: 보내기 → 이벤트 → 완료, 세션 ID 를 기억해 다음 �
   assert.strictEqual(args[args.indexOf("--resume") + 1], "sess-1");
 });
 
-test("hub: 실행 중인 대화에는 다시 보낼 수 없고(409), 실패는 오류와 함께 남는다", async () => {
+test("hub: 실행 중인 대화에 온 명령은 세션을 갈라 병행으로 바로 돌리고, 다음 명령은 본 대화로", async () => {
   const spawnFn = fakeSpawn();
   const hub = new C.ConsoleHub({ stateDir: tmp("cstate-"), adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, env: ENV });
+  const r = hub.send({ password: "pw", text: "긴 작업" });
+  spawnFn.calls[0].emitLines([JSON.stringify({ type: "system", subtype: "init", session_id: "sess-main" })]);
+  await flush();
+  const q = hub.send({ password: "pw", text: "조회" });
+  assert.notStrictEqual(q.conversation.id, r.conversation.id);
+  assert.strictEqual(q.conversation.forkOf, r.conversation.id);
+  assert.strictEqual(q.turn.parallelTo, r.turn.id);
+  const a1 = spawnFn.calls[1].args;
+  assert.strictEqual(a1[a1.indexOf("--resume") + 1], "sess-main");
+  assert.ok(a1.includes("--fork-session"));
+  const byId = hub.send({ password: "pw", conversationId: r.conversation.id, text: "또 조회" });
+  assert.strictEqual(byId.conversation.forkOf, r.conversation.id);
+  await spawnFn.calls[0].close(0);
+  hub.send({ password: "pw", text: "다음" });
+  const a3 = spawnFn.calls[3].args;
+  assert.strictEqual(a3[a3.indexOf("--resume") + 1], "sess-main");
+  assert.ok(!a3.includes("--fork-session"));
+});
+
+test("hub: CONSOLE_PARALLEL=0 이면 실행 중인 대화에는 다시 보낼 수 없고(409), 실패는 오류와 함께 남는다", async () => {
+  const spawnFn = fakeSpawn();
+  const hub = new C.ConsoleHub({ stateDir: tmp("cstate-"), adapters: [alwaysAvailable(C.makeClaudeAdapter())], spawnFn, env: { ...ENV, CONSOLE_PARALLEL: "0" } });
   const r = hub.send({ password: "pw", text: "a" });
   assert.throws(() => hub.send({ password: "pw", conversationId: r.conversation.id, text: "b" }), (e) => e.code === 409 && e.turnId === r.turn.id);
   spawnFn.calls[0].child.stderr.write("인증 실패\n");

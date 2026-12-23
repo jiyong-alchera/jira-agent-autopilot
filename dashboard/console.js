@@ -83,9 +83,10 @@ function makeClaudeAdapter(opts = {}) {
     label: "Claude Code",
     supportsResume: true,
     available(envPath) { return findBin(bin, envPath) ? { ok: true } : { ok: false, reason: `${bin} 실행 파일을 찾을 수 없습니다` }; },
-    command({ text, sessionId, guide, model, addDirs = [] }) {
+    command({ text, sessionId, guide, model, addDirs = [], fork = false }) {
       const args = ["-p", "--output-format", "stream-json", "--verbose"];
       if (sessionId) args.push("--resume", sessionId);
+      if (sessionId && fork) args.push("--fork-session");
       for (const d of addDirs) args.push("--add-dir", d);
       if (model) args.push("--model", model);
       if (guide) args.push("--append-system-prompt", guide);
@@ -250,8 +251,20 @@ class ConsoleHub {
   // 이름 갈래의 가장 최근 대화(이어 쓸 세션)
   latestByName(name) {
     let best = null;
-    for (const c of this.convs.values()) if (c.name === name && (!best || String(c.updatedAt) > String(best.updatedAt))) best = c;
+    for (const c of this.convs.values()) if (c.name === name && !c.forkOf && (!best || String(c.updatedAt) > String(best.updatedAt))) best = c;
     return best;
+  }
+
+  // 실행 중인 대화에 온 명령은 줄 세우지 않고 병행 대화로 — 그 세션을 갈라(fork) 앞 대화는 기억한 채 바로 돌린다.
+  // 갈래는 한 번 쓰고 끝(다음 명령은 다시 본 대화로, 본 대화가 여전히 바쁘면 새 갈래로).
+  _sideOf(c) {
+    const side = {
+      id: newId("c"), name: c.name, backend: c.backend, sessionId: "", forkOf: c.id, forkSession: c.sessionId || "",
+      adopted: false, cwd: c.cwd, title: `${clip(c.title, 30)} (병행)`, createdAt: this.iso(), updatedAt: this.iso(), turns: [],
+    };
+    this.convs.set(side.id, side);
+    this._save(side);
+    return side;
   }
 
   listNames() {
@@ -358,7 +371,7 @@ class ConsoleHub {
       id: c.id, name: c.name || "", title: c.name || c.title, backend: c.backend, sessionId: c.sessionId || "", cwd: c.cwd,
       createdAt: c.createdAt, updatedAt: c.updatedAt, turns: (c.turns || []).length,
       status: last ? last.status : "idle", statusLabel: STATUS_LABEL[last ? last.status : "idle"],
-      archived: !!c.archivedAt, archivedAt: c.archivedAt || "",
+      archived: !!c.archivedAt, archivedAt: c.archivedAt || "", forkOf: c.forkOf || "",
     };
   }
 
@@ -476,9 +489,15 @@ class ConsoleHub {
     const av = adapter.available(this.env.PATH);
     if (!av.ok) throw Object.assign(new Error(`${adapter.label} 를 쓸 수 없습니다: ${av.reason}`), { code: 400 });
     const running = (c.turns || []).find((t) => t.status === "running");
-    if (running) throw Object.assign(new Error(`이 대화는 아직 실행 중입니다(요청 ID ${running.id}). 끝난 뒤 보내거나 중단하세요.`), { code: 409, turnId: running.id });
+    let side = null;
+    if (running) {
+      if (this.env.CONSOLE_PARALLEL === "0") throw Object.assign(new Error(`이 대화는 아직 실행 중입니다(요청 ID ${running.id}). 끝난 뒤 보내거나 중단하세요.`), { code: 409, turnId: running.id });
+      side = running.id;
+      c = this._sideOf(c);
+    }
 
     const turn = { id: newId("t"), text, status: "running", startedAt: this.iso(), endedAt: "", answer: "", error: "", events: [], costUsd: 0 };
+    if (side) turn.parallelTo = side;
     if (!c.turns.length && c.title === "새 대화") c.title = clip(text.replace(/\s+/g, " "), 40);
     c.turns.push(turn);
     c.updatedAt = turn.startedAt;
@@ -489,7 +508,9 @@ class ConsoleHub {
     let ref = { dirs: [], guide: "" };
     try { if (this.refs) ref = this.refs() || ref; } catch {}
     const guide = [this.guide, ref.guide].filter(Boolean).join("\n\n");
-    const cmd = adapter.command({ text: this._withHistory(c, text, adapter), sessionId: c.sessionId, guide, model: this.env.CONSOLE_MODEL || "", addDirs: ref.dirs || [] });
+    const forking = !c.sessionId && !!c.forkSession;
+    const histConv = c.forkOf && !adapter.supportsResume ? (this.convs.get(c.forkOf) || c) : c;
+    const cmd = adapter.command({ text: this._withHistory(histConv, text, adapter), sessionId: c.sessionId || c.forkSession || "", fork: forking, guide, model: this.env.CONSOLE_MODEL || "", addDirs: ref.dirs || [] });
     const live = { child: null, listeners: new Set(), buf: "", texts: [], canceled: false };
     this.live.set(turn.id, live);
     let child;
@@ -564,6 +585,7 @@ class ConsoleHub {
       startedAt: t.startedAt, endedAt: t.endedAt, answer: t.answer, error: t.error, costUsd: t.costUsd,
       eventCount: (t.events || []).length,
     };
+    if (t.parallelTo) r.parallelTo = t.parallelTo;
     if (withEvents) r.events = t.events || [];
     return r;
   }

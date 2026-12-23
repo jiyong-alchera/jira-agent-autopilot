@@ -718,7 +718,7 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | GET | `/console` | **오토파일럿 콘솔 화면** — 대화로 오토파일럿을 제어하는 단독 페이지(사람·화면 조작형 에이전트 앱 공용). `?name=<이름>` · `?token=`. 요소 ID 규격은 [7.6](#76-오토파일럿-콘솔--대화로-제어-에이전트-앱-연동) |
 | GET | `/console/answer/:id` | 끝난 답 하나를 읽기 전용 HTML 로(문단 `<p>`, `#answer-body`) — 일반 텍스트 응답을 못 읽는 화면 조작형 에이전트용 |
 | GET | `/api/console/manifest` | 콘솔 **연동 규격**(JSON) — 화면 요소 ID(`ui`)·HTTP 규격(`http`)·엔진 목록·인증 방식. 새 에이전트 앱은 이것만 읽고 붙는다. 규격을 바꾸면 `version` 을 올린다 |
-| POST | `/api/console/send` | 콘솔에 명령 보내기. body `{text, name?, password?, backend?, wait?}` — **이름 갈래**: 같은 `name`(+ 잠긴 이름이면 같은 `password`, 헤더 `X-Console-Password` 도 됨, 틀리면 403) 이면 그 이름의 세션을 이어 쓰고(앞 대화를 기억), 처음 쓰는 이름이면 새로 만든다. `name` 이 없으면 기본 이름 `muse`(`CONSOLE_DEFAULT_NAME`). 예전 방식 `conversation`(대화 ID)도 받는다. `wait`(초, 최대 600) 동안 끝나기를 기다린다. 응답 `{name, conversation, turn}`, `?format=text` 면 「상태 · 요청 ID」 한 줄 + 답 본문(일반 텍스트). 실행 중인 대화에 보내면 409(`turnId`) |
+| POST | `/api/console/send` | 콘솔에 명령 보내기. body `{text, name?, password?, backend?, wait?}` — **이름 갈래**: 같은 `name`(+ 잠긴 이름이면 같은 `password`, 헤더 `X-Console-Password` 도 됨, 틀리면 403) 이면 그 이름의 세션을 이어 쓰고(앞 대화를 기억), 처음 쓰는 이름이면 새로 만든다. `name` 이 없으면 기본 이름 `muse`(`CONSOLE_DEFAULT_NAME`). 예전 방식 `conversation`(대화 ID)도 받는다. `wait`(초, 최대 600) 동안 끝나기를 기다린다. 응답 `{name, conversation, turn}`, `?format=text` 면 「상태 · 요청 ID」 한 줄 + 답 본문(일반 텍스트). 실행 중인 대화에 보내면 **병행 실행**: 그 세션을 `--fork-session` 으로 갈라 새 대화(`conversation.forkOf`=본 대화, `turn.parallelTo`=실행 중인 요청)에서 바로 돌린다. `CONSOLE_PARALLEL=0` 이면 예전처럼 409(`turnId`) |
 | GET | `/api/console/turns/:id` | 요청 하나의 상태·답. `?wait=초` · `?format=text` · `?events=1`(실행 과정 포함) |
 | GET | `/api/console/turns/:id/stream` | 요청 하나의 실시간 진행(SSE) — `event`(도구 실행 등) · `answer` · `status` · `end`. 이미 끝난 요청이면 기록을 한 번에 보내고 닫는다 |
 | POST | `/api/console/turns/:id/cancel` | 실행 중인 요청 중단(그 요청의 엔진 프로세스 그룹에 SIGTERM, 5초 뒤 SIGKILL) |
@@ -935,6 +935,7 @@ CI 가 끝난 뒤 에픽 러너의 '병합만 남음' 알림이 또 와서 그�
 | 콘솔 범용 엔진 명령 | `CONSOLE_COMMAND` | (없음) | `command` 엔진으로 쓸 CLI. `{prompt}` 가 있으면 그 자리에, 없으면 표준입력으로 넘긴다(예: `codex exec {prompt}`) |
 | 콘솔 모델 | `CONSOLE_MODEL` | (없음=claude 기본) | 콘솔 `claude` 엔진에 넘길 `--model` |
 | 콘솔 기본 이름 | `CONSOLE_DEFAULT_NAME` | `muse` | 이름 없이 온 콘솔 요청이 모이는 이름 갈래 |
+| 콘솔 병행 실행 | `CONSOLE_PARALLEL` | 켬 | `0` 이면 실행 중인 대화에 온 명령을 409 로 거절한다(예전 동작). 켜 두면 세션을 갈라 바로 병행 실행 |
 | 콘솔 자동 보관 | `CONSOLE_AUTO_ARCHIVE_HOURS` | `6` | (예전 방식) 이름 없는 대화만 해당. 이름 기록은 보관하지 않는다 |
 | 콘솔 대화 보관 기간 | `CONSOLE_RETENTION_DAYS` | `7` | 보관된 콘솔 대화를 마지막 활동 후 이 일수가 지나면 하루 정리에서 지운다. `0`=끔 |
 | 콘솔 claude 실행 파일 | `CONSOLE_CLAUDE_BIN` | `claude` | 콘솔 `claude` 엔진의 실행 파일 경로 |
@@ -1114,13 +1115,15 @@ tail -f loop-plan.log loop-build.log
 ```
 [클라이언트] 사람 · 화면 조작형 에이전트(Muse 등) · HTTP 를 부르는 에이전트
       │  화면 규격(/console 요소 ID)  또는  HTTP 규격(/api/console/*)   ← GET /api/console/manifest 가 둘 다 알려 줌
-[콘솔 허브] 이름 갈래·요청 관리, 기록 저장(repos/.state/console/<대화ID>.json, name 필드), 실행 중 1건 제한
+[콘솔 허브] 이름 갈래·요청 관리, 기록 저장(repos/.state/console/<대화ID>.json, name 필드), 대화가 실행 중이면 세션을 갈라 병행 실행
       │  레포 참조 클론(repos/.ref/<레포>) → claude --add-dir
       │  어댑터 규격: available() · command({text,sessionId,guide}) · parse(line)
 [엔진] claude(--resume 으로 대화 이어 감) · command(범용 CLI, CONSOLE_COMMAND)
 ```
 
 - **대화 이어 가기**: claude 는 첫 실행의 세션 ID 를 기억해 다음 요청에 `--resume` 한다. 이어 갈 수단이 없는 엔진(`command`)에는 최근 5개 문답을 프롬프트 앞에 붙인다.
+- **긴 작업 뒤에 줄 서지 않음(병행 실행, 2026-12-23)**: 같은 이름(또는 대화 ID)의 요청이 아직 실행 중일 때 새 명령이 오면 409 로 거절하거나 줄 세우지 않는다. 본 대화의 세션을 `claude --resume <본 세션> --fork-session` 으로 갈라 일회용 병행 대화(`forkOf`)에서 바로 돌린다. 갈래는 앞 대화를 기억하지만, 그 갈래의 문답은 본 세션에 합쳐지지 않는다. 이름 기록(`names/:name`)에는 둘 다 시간순으로 보인다. 다음 명령은 본 대화가 비어 있으면 본 대화로 가고(이름의 최근 대화를 고를 때 갈래는 뺀다), 아직 바쁘면 새 갈래로 간다. 파일 브리지도 같은 경로라 inbox 에서 기다리지 않는다. 끄려면 `CONSOLE_PARALLEL=0`. 예전에는 콘솔 엔진이 `run_in_background` 감시로 Release·러너 완료를 기다리는 동안 턴이 끝나지 않았고, 그사이 온 조회가 1~6시간 막혔다(AML-893 → Release 대기).
+- **긴 작업 규칙**(`console-guide.md`「긴 작업은 세션을 붙잡지 않는다」): 콘솔 엔진은 시작·등록까지만 하고 바로 답한다. 기다려야 하는 이어지는 일은 러너(카드 · `WAIT_UNTIL`/`WAIT_FOR` · Blocks 링크)로 넘기거나, `nohup` 으로 분리한 감시 작업(`repos/.state/console/jobs/<이름>.log`)으로 넘긴다. 엔진 안의 `run_in_background` · Monitor · `sleep` 반복 대기는 쓰지 않는다.
 - **이름 갈래**: 콘솔 기록은 **이름** 단위로 묶는다. 화면 위쪽 「이름」 드롭다운에서 고르거나 「+ 새 이름」으로 만든다. 같은 이름으로 보내면 그 이름의 claude 세션을 `--resume` 으로 이어 써서 앞 대화를 기억한다. 이름 기록은 보관·자동 보관·삭제 대상이 아니며 계속 남는다. **비밀번호**: 이름 옆 「비밀번호」 칸 — 새 이름은 첫 요청 때 넣은 비밀번호로 잠긴다(**비밀번호 필수**). 그 뒤로는 이름과 비밀번호가 맞아야 그 이름의 기록·요청·답을 보고 이어 보낼 수 있다 — 이름 기록(`names/:name`) · 대화 상세 · 요청 조회 · 실시간 스트림 · 답 페이지 · 중단 · 대화 ID 로 보내기 모두 확인한다. 비밀번호를 확인하면 12시간짜리 열람 토큰(`view`, 메모리)을 돌려주고, 헤더 `X-Console-View` 나 `?v=`(스트림 · 답 페이지 링크용)로 쓸 수 있다. 다른 이름 목록에는 이름 · 요청 수만 보인다. 비밀번호는 scrypt 해시만 `repos/.state/console/names.json`(권한 600)에 둔다. 잠기지 않은 기존 이름은 비밀번호를 넣어 보내야 잠기고, 그전에는 기록을 볼 수 없다. `muse` 도 비밀번호가 필요하다(파일 브리지는 `password` 필드). 비밀번호를 잊으면 `names.json` 에서 그 이름 항목을 지우면 풀린다. 이름 없이 API·파일 브리지로 오는 요청은 기본 이름 `muse`(`CONSOLE_DEFAULT_NAME`)로 모인다 — Muse 는 이름 `muse` 갈래. 이름 없는 예전 대화는 서버가 불러올 때 `muse` 로 묶는다(2026-12-21, 99개).
 - **레포 코드 참조**: 활성 프로젝트에 등록된 레포마다 기본 브랜치 최신 커밋만 받은 얕은 클론을 `repos/.ref/<레포>` 에 두고(서버 시작 30초 뒤, 이후 10분마다 `fetch --depth 1` + `reset`), 콘솔 claude 에 `--add-dir` 로 붙인다. 지시문에 레포·경로·기준 커밋과 「읽기 전용, 고칠 일은 카드로」를 붙인다(`dashboard/console-refs.js`). GitHub 토큰은 프로젝트 자격 증명을 git 자격 증명 도우미 환경 변수로만 넘긴다(원격 주소·인자에 남기지 않음). 카드 작업 폴더와 따로라 러너에 영향이 없다.
 - Claude 로컬 세션 이어받기(드롭다운의 「Claude 로컬 세션」)는 화면에서 뺐다. API(`/api/console/sessions`, `session`)는 예전 방식으로 남아 있다.
@@ -1130,7 +1133,7 @@ tail -f loop-plan.log loop-build.log
 
 - *화면 조작형*(Muse 처럼 브라우저를 보고 누르는 앱): `/console` 의 고정 요소만 쓰면 된다 — `#console-input`(명령 입력) → `#console-send`(보내기, 실행 중엔 눌리지 않음) → `#console-status` 의 `data-status` 가 `running` 이 아니게 되면 `#console-answer`(최종 답, 일반 텍스트)를 읽는다. 답은 빈 줄 기준 문단으로 나뉘어 있고, 길면 `#console-answer-text`(답 전체를 텍스트로 열기 → 읽기 전용 페이지 `/console/answer/<요청ID>`, 본문 `#answer-body` 에 문단 `<p>`)로 잘림 없이 읽는다. 40자 이하 짧은 답은 `#console-answer-summary` 에 「짧은 답 — 최종 답은 「…」 입니다」 문장으로도 보인다(한두 글자 노드는 화면 읽기 목록에서 빠지는 경우가 있음). 지금 열린 대화는 `#console-current`(제목 · 상태 · 대화 ID). 답 끝 `#console-done-mark` 에 「— 완료 · 요청 ID …」, 실패면 `#console-error` 와 `#console-retry`(다시 보내기). 상태는 색이 아니라 글자(대기/실행 중/완료/실패/중단됨)로, 시작 시각·경과 시간과 함께 보인다. 새로고침해도 주소의 `?c=` 로 같은 대화가 열린다.
 - *HTTP 호출형*: `POST /api/console/send?format=text` 에 `{"text":"…","name":"muse","wait":180}` 을 보내면 끝난 답이 일반 텍스트로 온다. 같은 `name` 으로 보내면 앞 대화를 이어 간다. 긴 일은 `wait` 없이 보내고 `GET /api/console/turns/<id>?wait=60&format=text` 로 받는다.
-- *파일 브리지형*(Mac 이 잠겨 화면·HTTP 를 못 쓰는 앱): `~/autopilot-bridge/inbox/` 에 `.json` 파일 `{"id":"…","message":"명령","conversationId":"선택"}` 을 넣으면 서버가 3초마다 확인해 콘솔과 같은 방식(`hub.send`)으로 실행한다. 받은 파일은 곧바로 `done/<id>-<시각>.json` 으로 옮기고(재시작 뒤 같은 명령을 두 번 실행하지 않도록), `outbox/<id>.json` 에 `{"id","status":"실행 중|완료|실패","answer","conversationId","requestId"}` 를 먼저 「실행 중」으로 쓴 뒤 끝나면 덮어쓴다(임시 파일에 쓰고 이름 바꾸기라 반쯤 쓴 파일은 보이지 않는다). 이어 묻기는 결과의 `conversationId` 를 넣는다. 그 대화가 아직 실행 중이면 inbox 에 두었다가 끝난 뒤 실행하고, 빈 명령·깨진 JSON 은 「실패」로 쓴다. 수정된 지 0.5초가 안 된 파일은 쓰는 중으로 보고 다음 확인 때 읽는다. 서버가 다시 시작되면 「실행 중」으로 남은 결과를 실제 상태(끊긴 요청은 실패)로 맞춘다. 폴더에 쓸 수 있는 것은 이 PC 의 사용자뿐이라 토큰 없이 받는다(`dashboard/console-bridge.js`).
+- *파일 브리지형*(Mac 이 잠겨 화면·HTTP 를 못 쓰는 앱): `~/autopilot-bridge/inbox/` 에 `.json` 파일 `{"id":"…","message":"명령","conversationId":"선택"}` 을 넣으면 서버가 3초마다 확인해 콘솔과 같은 방식(`hub.send`)으로 실행한다. 받은 파일은 곧바로 `done/<id>-<시각>.json` 으로 옮기고(재시작 뒤 같은 명령을 두 번 실행하지 않도록), `outbox/<id>.json` 에 `{"id","status":"실행 중|완료|실패","answer","conversationId","requestId"}` 를 먼저 「실행 중」으로 쓴 뒤 끝나면 덮어쓴다(임시 파일에 쓰고 이름 바꾸기라 반쯤 쓴 파일은 보이지 않는다). 이어 묻기는 결과의 `conversationId` 를 넣는다. 그 대화가 아직 실행 중이면 병행 대화로 바로 실행한다(`CONSOLE_PARALLEL=0` 일 때만 inbox 에 두었다가 끝난 뒤 실행). 빈 명령·깨진 JSON 은 「실패」로 쓴다. 수정된 지 0.5초가 안 된 파일은 쓰는 중으로 보고 다음 확인 때 읽는다. 서버가 다시 시작되면 「실행 중」으로 남은 결과를 실제 상태(끊긴 요청은 실패)로 맞춘다. 폴더에 쓸 수 있는 것은 이 PC 의 사용자뿐이라 토큰 없이 받는다(`dashboard/console-bridge.js`).
 - 화면 요소 ID 와 HTTP 경로는 manifest 의 `version` 으로 묶인 약속이다. 바꾸면 버전을 올리고 이 절과 테스트(`test/console.test.js` — 화면 파일에 규격 ID 가 다 있는지 검사)를 함께 고친다.
 
 **바깥에서 쓰기**: 서버는 기본으로 모든 주소에서 받으므로 같은 사내망에서는 `http://<이 PC IP>:4317/console` 로 열린다. 회사 밖 인터넷에서는 공유기 포트 개방이나 터널(Cloudflare Tunnel · Tailscale 등)이 따로 필요하다. Tailscale 로 열 때는 `tailscale serve --bg --https=443 http://127.0.0.1:4317` 로 **tailnet 안(MagicDNS 이름의 HTTPS)에만** 노출하고 Funnel(공개 인터넷)은 쓰지 않는다. serve 를 거친 요청은 프록시 헤더로 구분돼 모든 경로에 `Authorization: Bearer <토큰>`(토큰 파일 값)이 필요하다. 휴대폰 → 에이전트 앱(Muse 모바일) → 이 PC 의 에이전트 앱이 브라우저로 콘솔 조작 → 답을 휴대폰으로 전달하는 흐름도 같은 규격을 쓴다.
